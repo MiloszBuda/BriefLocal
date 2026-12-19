@@ -1,0 +1,210 @@
+"""Optional Role Deep Scan: targeted extraction of niche/hidden role-relevant facts."""
+
+from __future__ import annotations
+
+import re
+import uuid
+
+import numpy as np
+
+from backend.app.db.seed import compute_role_hash
+from backend.app.llm.client import LLMClient
+from backend.app.models.schemas import Chunk, ExtractedFact, GlossaryTerm, RoleProfile
+
+from .extractor import (
+    ChunkExtractionResponse,
+    _normalize_optional_str,
+    _normalize_tags,
+    format_glossary_for_prompt,
+    sanitize_utterance_codes,
+)
+from .reducer import lexical_jaccard
+
+_WORD_RE = re.compile(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{2,}")
+
+
+def _unit_vec(vec: list[float]) -> np.ndarray:
+    arr = np.asarray(vec, dtype=np.float64).reshape(-1)
+    norm = float(np.linalg.norm(arr))
+    return arr / norm if norm > 0.0 else arr
+
+
+def _keyword_chunk_score(chunk_text: str, focus_topics: list[str]) -> float:
+    chunk_tokens = set(_WORD_RE.findall(chunk_text.lower()))
+    if not chunk_tokens or not focus_topics:
+        return 0.0
+    topic_tokens = set(_WORD_RE.findall(" ".join(focus_topics).lower()))
+    if not topic_tokens:
+        return 0.0
+    hits = len(chunk_tokens & topic_tokens)
+    return hits / max(1, len(topic_tokens))
+
+
+async def _select_top_k_chunks(
+    chunks: list[Chunk],
+    chunk_embeddings: dict[int, list[float]],
+    role: RoleProfile,
+    llm: LLMClient,
+    embed_model: str,
+    top_k: int,
+    enable_embeddings: bool,
+) -> list[Chunk]:
+    if not chunks or top_k <= 0:
+        return []
+    k = min(top_k, len(chunks))
+
+    if enable_embeddings and role.focus_topics:
+        missing_chunks = [c for c in chunks if c.chunk_index not in chunk_embeddings]
+        batch_texts = [c.text for c in missing_chunks] + list(role.focus_topics)
+        batch_embs = await llm.embed_batch(batch_texts, model=embed_model)
+
+        resolved_chunk_embs: dict[int, np.ndarray] = {
+            idx: _unit_vec(vec) for idx, vec in chunk_embeddings.items()
+        }
+        for chunk_obj, emb in zip(missing_chunks, batch_embs[: len(missing_chunks)], strict=True):
+            resolved_chunk_embs[chunk_obj.chunk_index] = _unit_vec(emb)
+
+        topic_embs = [_unit_vec(emb) for emb in batch_embs[len(missing_chunks) :]]
+
+        scored: list[tuple[float, int, Chunk]] = []
+        for chunk in chunks:
+            c_vec = resolved_chunk_embs.get(chunk.chunk_index)
+            if c_vec is None or not topic_embs:
+                score = 0.0
+            else:
+                score = max(float(np.dot(c_vec, t_vec)) for t_vec in topic_embs)
+            scored.append((score, -chunk.chunk_index, chunk))
+
+        scored.sort(reverse=True)
+        return [item[2] for item in scored[:k]]
+
+    # Keyword overlap fallback when embeddings are disabled.
+    scored_kw = [
+        (_keyword_chunk_score(chunk.text, role.focus_topics), -chunk.chunk_index, chunk)
+        for chunk in chunks
+    ]
+    scored_kw.sort(reverse=True)
+    return [item[2] for item in scored_kw[:k]]
+
+
+def _format_base_facts_summary(base_facts: list[ExtractedFact], max_items: int = 35) -> str:
+    if not base_facts:
+        return "None."
+    lines = []
+    for fact in base_facts[:max_items]:
+        codes = ",".join(fact.utterance_codes)
+        lines.append(f"- [{fact.fact_type}] ({codes}) {fact.content}")
+    if len(base_facts) > max_items:
+        lines.append(f"... (+{len(base_facts) - max_items} additional base facts)")
+    return "\n".join(lines)
+
+
+def _is_duplicate_of_existing(
+    candidate: ExtractedFact,
+    existing: list[ExtractedFact],
+    threshold: float = 0.80,
+) -> bool:
+    for item in existing:
+        if item.fact_type != candidate.fact_type:
+            continue
+        if lexical_jaccard(candidate.content, item.content) >= threshold:
+            return True
+    return False
+
+
+async def run_role_deep_scan(
+    chunks: list[Chunk],
+    chunk_embeddings: dict[int, list[float]],
+    base_facts: list[ExtractedFact],
+    role: RoleProfile,
+    glossary: list[GlossaryTerm],
+    llm: LLMClient,
+    embed_model: str,
+    chat_model: str,
+    num_ctx: int = 4096,
+    top_k: int = 4,
+    enable_embeddings: bool = True,
+) -> list[ExtractedFact]:
+    """Scan top-K role-relevant chunks for subtle/niche facts missing from ``base_facts``."""
+    selected_chunks = await _select_top_k_chunks(
+        chunks=chunks,
+        chunk_embeddings=chunk_embeddings,
+        role=role,
+        llm=llm,
+        embed_model=embed_model,
+        top_k=top_k,
+        enable_embeddings=enable_embeddings,
+    )
+    if not selected_chunks:
+        return []
+
+    role_hash = compute_role_hash(role)
+    existing_pool = list(base_facts)
+    base_summary = _format_base_facts_summary(base_facts)
+    glossary_block = format_glossary_for_prompt(glossary)
+    focus_str = ", ".join(role.focus_topics)
+    deprioritize_str = ", ".join(role.deprioritize) or "None"
+
+    system_prompt = (
+        "You are performing a targeted Role Deep Scan on a meeting transcript excerpt.\n"
+        "Your ONLY job is to find subtle, niche, or implicit details specifically valuable for "
+        "the target role that are NOT already covered by the existing base facts list.\n"
+        "Strict rules:\n"
+        "- Do NOT repeat facts already present in the base facts list.\n"
+        "- Cite ONLY utterance codes verbatim from this chunk.\n"
+        "- Include a short verbatim `quote` proving the fact.\n"
+        "- If nothing new and role-relevant is found, return an empty `facts` list.\n"
+        "- Match the transcript language (PL, EN, or mixed Ponglish)."
+    )
+
+    deep_facts: list[ExtractedFact] = []
+    for chunk in selected_chunks:
+        valid_codes = {code.upper() for code in chunk.utterance_codes}
+        codes_preview = ", ".join(chunk.utterance_codes)
+        user_prompt = (
+            f"Target role: {role.name}\n"
+            f"Focus topics: {focus_str}\n"
+            f"Deprioritize: {deprioritize_str}\n\n"
+            f"Domain glossary:\n{glossary_block}\n\n"
+            f"Existing base facts (do NOT duplicate):\n{base_summary}\n\n"
+            f"Transcript excerpt (Chunk #{chunk.chunk_index}, valid codes: [{codes_preview}]):\n"
+            f"{chunk.text}"
+        )
+
+        response = await llm.chat_json(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            ChunkExtractionResponse,
+            temperature=0.1,
+            num_ctx=num_ctx,
+            model=chat_model,
+        )
+
+        for idx, raw in enumerate(response.facts):
+            content = raw.content.strip()
+            if not content:
+                continue
+            codes = sanitize_utterance_codes(raw.utterance_codes, valid_codes)
+            if not codes:
+                continue
+            candidate = ExtractedFact(
+                id=f"deep-c{chunk.chunk_index}-{idx:02d}-{uuid.uuid4().hex[:8]}",
+                scope="role_deep_scan",
+                role_hash=role_hash,
+                fact_type=raw.fact_type,
+                content=content,
+                owner=_normalize_optional_str(raw.owner),
+                deadline=_normalize_optional_str(raw.deadline),
+                topic_tags=_normalize_tags(raw.topic_tags),
+                utterance_codes=codes,
+                quote=raw.quote.strip(),
+                base_global_importance=max(0.0, min(1.0, float(raw.base_global_importance))),
+            )
+            if _is_duplicate_of_existing(candidate, existing_pool):
+                continue
+            existing_pool.append(candidate)
+            deep_facts.append(candidate)
+
+    return deep_facts

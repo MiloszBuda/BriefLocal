@@ -1,0 +1,550 @@
+"""Unit tests for baseline, chunker, extractor, reducer, and Role Deep Scan modules."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from backend.app.db.seed import PRESET_ROLES, compute_role_hash
+from backend.app.llm.mock_client import MockLLMClient
+from backend.app.models.schemas import (
+    Chunk,
+    ExtractedFact,
+    GlossaryTerm,
+    MinutesDocument,
+    PipelineConfig,
+    Utterance,
+)
+from backend.app.pipeline.baseline import resolve_output_language, run_baseline_minutes
+from backend.app.pipeline.chunker import chunk_utterances, estimate_tokens
+from backend.app.pipeline.deep_scan import run_role_deep_scan
+from backend.app.pipeline.extractor import (
+    ChunkExtractionResponse,
+    RawExtractedFact,
+    extract_chunk_facts,
+    extract_meeting_facts,
+)
+from backend.app.pipeline.reducer import (
+    MergedFactResponse,
+    lexical_jaccard,
+    reduce_and_deduplicate_facts,
+)
+
+
+def _make_utterances(
+    count: int,
+    text_prefix: str = "Rozmawiamy o planie wdrożenia API",
+) -> list[Utterance]:
+    utterances: list[Utterance] = []
+    offset = 0
+    speakers = ["Anna", "Marek", "Kasia"]
+    for idx in range(count):
+        code = f"U{idx + 1:03d}"
+        text = f"{text_prefix} w module numer {idx + 1} oraz ustalamy szczegóły techniczne."
+        utterances.append(
+            Utterance(
+                utterance_code=code,
+                seq_index=idx,
+                speaker=speakers[idx % len(speakers)],
+                start_sec=float(idx * 10),
+                end_sec=float(idx * 10 + 8),
+                start_char=offset,
+                end_char=offset + len(text),
+                text=text,
+            )
+        )
+        offset += len(text) + 1
+    return utterances
+
+
+# ---------------------------------------------------------------------------
+# 1. Chunker tests
+# ---------------------------------------------------------------------------
+
+
+def test_estimate_tokens_and_chunk_boundaries_overlap() -> None:
+    assert estimate_tokens("") == 0
+    assert estimate_tokens("   ") == 0
+    assert estimate_tokens("Zatwierdzono wdrożenie API v2.") > 0
+
+    assert chunk_utterances([]) == []
+    with pytest.raises(ValueError):
+        chunk_utterances(_make_utterances(2), target_tokens=0)
+    with pytest.raises(ValueError):
+        chunk_utterances(_make_utterances(2), target_tokens=100, overlap_utterances=-1)
+
+    utts = _make_utterances(12)
+    chunks = chunk_utterances(utts, target_tokens=90, overlap_utterances=2)
+    assert len(chunks) >= 3
+
+    # Verify every utterance appears intact (never split mid-utterance) and all codes are covered.
+    covered = set()
+    for idx, chunk in enumerate(chunks):
+        assert chunk.chunk_index == idx
+        assert chunk.token_estimate > 0
+        for code in chunk.utterance_codes:
+            assert f"[{code}]" in chunk.text
+            covered.add(code)
+    assert covered == {u.utterance_code for u in utts}
+
+    # Verify overlap of consecutive chunks is 2 utterances (or <= len(prev) - 1).
+    for prev, nxt in zip(chunks, chunks[1:], strict=False):
+        expected_overlap = min(2, max(0, len(prev.utterance_codes) - 1))
+        assert prev.utterance_codes[-expected_overlap:] == nxt.utterance_codes[:expected_overlap]
+
+
+def test_chunker_handles_single_huge_utterance_gracefully() -> None:
+    huge_text = " ".join(["architektura"] * 400)
+    utts = [
+        Utterance(
+            utterance_code="U001",
+            seq_index=0,
+            speaker="Jan",
+            start_char=0,
+            end_char=len(huge_text),
+            text=huge_text,
+        ),
+        Utterance(
+            utterance_code="U002",
+            seq_index=1,
+            speaker="Ewa",
+            start_char=len(huge_text) + 1,
+            end_char=len(huge_text) + 20,
+            text="Krótka odpowiedź.",
+        ),
+    ]
+    chunks = chunk_utterances(utts, target_tokens=100, overlap_utterances=2)
+    assert len(chunks) == 2
+    assert chunks[0].utterance_codes == ["U001"]
+    assert chunks[1].utterance_codes == ["U002"]
+
+
+# ---------------------------------------------------------------------------
+# 2. Baseline tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_baseline_minutes_single_call_and_truncation() -> None:
+    llm = MockLLMClient()
+    pm_role = next(r for r in PRESET_ROLES if r.id == "preset-pm")
+    glossary = [GlossaryTerm(id="g1", term="SLA", expansion="Service Level Agreement")]
+    utts = _make_utterances(60, text_prefix="Długi opis ustaleń biznesowych i technicznych")
+
+    captured_prompts: list[str] = []
+
+    def handler(messages: list[dict[str, str]]) -> MinutesDocument:
+        captured_prompts.append(messages[-1]["content"])
+        return MinutesDocument(
+            meeting_title="Ignored Title",
+            role_name="Ignored Role",
+            output_language="en",
+            executive_summary="Podsumowanie spotkania baseline.",
+            decisions=[],
+            action_items=[],
+        )
+
+    llm.register_handler(MinutesDocument, handler)
+    doc = await run_baseline_minutes(
+        utterances=utts,
+        meeting_title="Q3 Sync",
+        role=pm_role,
+        glossary=glossary,
+        config=PipelineConfig(mode="baseline", output_language="auto", model_profile="fast_4gb"),
+        llm=llm,
+    )
+
+    assert llm.chat_json_calls == 1
+    assert doc.meeting_title == "Q3 Sync"
+    assert doc.role_name == "Product Manager"
+    assert doc.output_language == "pl"
+    assert "SLA: Service Level Agreement" in captured_prompts[0]
+
+    # Language detection check for English transcript
+    en_utts = [
+        Utterance(
+            utterance_code="U001",
+            seq_index=0,
+            speaker="Alice",
+            start_char=0,
+            end_char=80,
+            text="We will finalize the roadmap and review the meeting decisions with the team.",
+        )
+    ]
+    assert resolve_output_language("auto", en_utts) == "en"
+    assert resolve_output_language("pl", en_utts) == "pl"
+
+
+# ---------------------------------------------------------------------------
+# 3. Extractor tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_extractor_filters_invalid_utterance_codes_and_reports_progress() -> None:
+    llm = MockLLMClient()
+    glossary = [GlossaryTerm(id="g1", term="K8s", expansion="Kubernetes")]
+    chunks = [
+        Chunk(
+            chunk_index=0,
+            utterance_codes=["U001", "U002"],
+            text="[U001] Anna: Migracja na K8s w piątek.\n[U002] Marek: Przygotuję manifesty.",
+            token_estimate=30,
+        ),
+        Chunk(
+            chunk_index=1,
+            utterance_codes=["U002", "U003"],
+            text="[U002] Marek: Przygotuję manifesty.\n[U003] Ewa: Uwaga na limit VRAM.",
+            token_estimate=30,
+        ),
+    ]
+
+    prompts_seen: list[str] = []
+
+    def extract_handler(messages: list[dict[str, str]]) -> ChunkExtractionResponse:
+        prompt = messages[-1]["content"]
+        prompts_seen.append(prompt)
+        if "Chunk #0" in prompt:
+            return ChunkExtractionResponse(
+                facts=[
+                    RawExtractedFact(
+                        fact_type="decision",
+                        content="Zatwierdzono migrację na Kubernetes w piątek.",
+                        owner="N/A",
+                        deadline="piątek",
+                        topic_tags=["K8s", "k8s", "deployment"],
+                        utterance_codes=["[u001]", "U999"],  # U999 must be stripped!
+                        quote="Migracja na K8s w piątek.",
+                        base_global_importance=0.9,
+                    ),
+                    RawExtractedFact(
+                        fact_type="risk",
+                        content="Halucynowany fakt bez poprawnego kodu.",
+                        utterance_codes=["U888"],  # Must be dropped entirely!
+                        base_global_importance=0.8,
+                    ),
+                ]
+            )
+        return ChunkExtractionResponse(
+            facts=[
+                RawExtractedFact(
+                    fact_type="risk",
+                    content="Ryzyko przekroczenia limitu VRAM.",
+                    utterance_codes=["U003"],
+                    quote="Uwaga na limit VRAM.",
+                    base_global_importance=0.8,
+                )
+            ]
+        )
+
+    llm.register_handler(ChunkExtractionResponse, extract_handler)
+
+    progress_events: list[tuple[int, int]] = []
+
+    async def on_progress(done: int, total: int) -> None:
+        progress_events.append((done, total))
+
+    facts = await extract_meeting_facts(
+        chunks=chunks,
+        glossary=glossary,
+        llm=llm,
+        model="qwen3:4b",
+        num_ctx=4096,
+        on_progress=on_progress,
+    )
+
+    assert len(facts) == 2
+    assert facts[0].utterance_codes == ["U001"]
+    assert facts[0].owner is None  # "N/A" normalized to None
+    assert facts[0].topic_tags == ["K8s", "deployment"]
+    assert facts[0].scope == "base"
+    assert facts[1].utterance_codes == ["U003"]
+    assert progress_events == [(1, 2), (2, 2)]
+    assert all("K8s = Kubernetes" in p for p in prompts_seen)
+
+    # Empty chunk returns empty list without calling LLM
+    empty_res = await extract_chunk_facts(
+        Chunk(chunk_index=9, utterance_codes=[], text="", token_estimate=0),
+        glossary=[],
+        llm=llm,
+        model="qwen3:4b",
+    )
+    assert empty_res == []
+
+
+# ---------------------------------------------------------------------------
+# 4. Reducer tests (embeddings=True and embeddings=False)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_reducer_auto_merge_llm_merge_and_single_embed_batch() -> None:
+    llm = MockLLMClient()
+
+    # Exact near-duplicates (auto-merge >= 0.93) + distinct risk
+    f1 = ExtractedFact(
+        id="f1",
+        fact_type="decision",
+        content="Zatwierdzono wdrożenie API v2 na piątek",
+        topic_tags=["API"],
+        utterance_codes=["U001"],
+        quote="Wdrożenie API v2 na piątek",
+        base_global_importance=0.82,
+    )
+    f2 = ExtractedFact(
+        id="f2",
+        fact_type="decision",
+        content="Zatwierdzono wdrożenie API v2 na piątek.",
+        topic_tags=["release", "api"],
+        utterance_codes=["U005"],
+        quote="Potwierdzamy piątek",
+        base_global_importance=0.91,
+    )
+    f3 = ExtractedFact(
+        id="f3",
+        fact_type="risk",
+        content="Brak budżetu na zewnętrzny audyt bezpieczeństwa w Q4.",
+        topic_tags=["budżet"],
+        utterance_codes=["U010"],
+        base_global_importance=0.77,
+    )
+
+    reduced, emb_map = await reduce_and_deduplicate_facts(
+        facts=[f1, f2, f3],
+        llm=llm,
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        enable_embeddings=True,
+        sim_threshold=0.84,
+        auto_merge_threshold=0.93,
+    )
+
+    assert llm.embed_calls == 1  # Single batched embed phase!
+    assert llm.chat_json_calls == 0  # Auto-merged deterministically without LLM!
+    assert len(reduced) == 2
+
+    decision = next(f for f in reduced if f.fact_type == "decision")
+    assert decision.utterance_codes == ["U001", "U005"]
+    assert decision.base_global_importance == pytest.approx(0.91)
+    assert set(t.lower() for t in decision.topic_tags) == {"api", "release"}
+
+    assert set(emb_map.keys()) == {f.id for f in reduced}
+    for vec in emb_map.values():
+        assert np.isclose(np.linalg.norm(vec), 1.0, atol=1e-5)
+
+
+@pytest.mark.asyncio
+async def test_reducer_medium_similarity_triggers_llm_merge() -> None:
+    class _FixedEmbedMock(MockLLMClient):
+        async def embed_batch(self, texts: list[str], *, model: str | None = None):
+            self.embed_calls += 1
+            # cos([1, 0], [0.88, sqrt(1-0.88^2)]) = 0.88 -> in [0.84, 0.93)
+            return [
+                [1.0, 0.0],
+                [0.88, float(np.sqrt(1.0 - 0.88**2))],
+            ]
+
+    llm = _FixedEmbedMock()
+    llm.register_handler(
+        MergedFactResponse,
+        lambda _msgs: MergedFactResponse(
+            content="Scalona decyzja o migracji bazy danych do PostgreSQL 16.",
+            topic_tags=["database"],
+            quote="Przechodzimy na PostgreSQL 16.",
+        ),
+    )
+
+    f1 = ExtractedFact(
+        id="f1",
+        fact_type="decision",
+        content="Przechodzimy na PostgreSQL 16.",
+        utterance_codes=["U002"],
+        base_global_importance=0.80,
+    )
+    f2 = ExtractedFact(
+        id="f2",
+        fact_type="decision",
+        content="Zespół zaakceptował migrację bazy do PG16.",
+        utterance_codes=["U009"],
+        base_global_importance=0.88,
+    )
+
+    reduced, emb_map = await reduce_and_deduplicate_facts(
+        facts=[f1, f2],
+        llm=llm,
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        enable_embeddings=True,
+        sim_threshold=0.84,
+        auto_merge_threshold=0.93,
+    )
+
+    assert llm.embed_calls == 1
+    assert llm.chat_json_calls == 1
+    assert len(reduced) == 1
+    assert reduced[0].content == "Scalona decyzja o migracji bazy danych do PostgreSQL 16."
+    assert reduced[0].utterance_codes == ["U002", "U009"]
+    assert reduced[0].base_global_importance == pytest.approx(0.88)
+    assert reduced[0].id in emb_map
+
+
+@pytest.mark.asyncio
+async def test_reducer_lexical_fallback_when_embeddings_disabled() -> None:
+    llm = MockLLMClient()
+    assert lexical_jaccard("API migracja piątek", "API migracja piątek") == 1.0
+
+    f1 = ExtractedFact(
+        id="f1",
+        fact_type="action_item",
+        content="Marek przygotuje migrację API przed piątkiem",
+        owner="Marek",
+        utterance_codes=["U002"],
+        base_global_importance=0.75,
+    )
+    f2 = ExtractedFact(
+        id="f2",
+        fact_type="action_item",
+        content="Marek przygotuje migrację API przed piątkiem!",
+        deadline="piątek",
+        utterance_codes=["U006"],
+        base_global_importance=0.85,
+    )
+    f3 = ExtractedFact(
+        id="f3",
+        fact_type="decision",
+        content="Marek przygotuje migrację API przed piątkiem",  # Different fact_type -> NOT merged
+        utterance_codes=["U007"],
+        base_global_importance=0.90,
+    )
+
+    reduced, emb_map = await reduce_and_deduplicate_facts(
+        facts=[f1, f2, f3],
+        llm=llm,
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        enable_embeddings=False,
+        sim_threshold=0.84,
+        auto_merge_threshold=0.93,
+    )
+
+    assert llm.embed_calls == 0
+    assert emb_map == {}
+    assert len(reduced) == 2
+    action = next(f for f in reduced if f.fact_type == "action_item")
+    assert action.utterance_codes == ["U002", "U006"]
+    assert action.owner == "Marek"
+    assert action.deadline == "piątek"
+
+
+# ---------------------------------------------------------------------------
+# 5. Role Deep Scan tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_role_deep_scan_selects_relevant_chunks_and_dedups_against_base() -> None:
+    llm = MockLLMClient()
+    dev_role = next(r for r in PRESET_ROLES if r.id == "preset-dev")
+    expected_hash = compute_role_hash(dev_role)
+
+    chunks = [
+        Chunk(
+            chunk_index=0,
+            utterance_codes=["U001", "U002"],
+            text="[U001] Anna: Omawiamy kampanię marketingową i budżet targowy.\n"
+            "[U002] Piotr: Stoisko kosztuje 20 tysięcy.",
+            token_estimate=25,
+        ),
+        Chunk(
+            chunk_index=1,
+            utterance_codes=["U003", "U004"],
+            text="[U003] Marek: Architektura API ma dług techniczny i bugi w deploymentcie.\n"
+            "[U004] Kasia: Wymagania techniczne wymagają refaktoru kolejki.",
+            token_estimate=28,
+        ),
+    ]
+    chunk_embs_list = await llm.embed_batch([c.text for c in chunks], model="bge-m3")
+    chunk_embeddings = {c.chunk_index: emb for c, emb in zip(chunks, chunk_embs_list, strict=True)}
+
+    base_facts = [
+        ExtractedFact(
+            id="base-1",
+            scope="base",
+            fact_type="decision",
+            content="Zatwierdzono udział w targach branżowych.",
+            utterance_codes=["U001"],
+        )
+    ]
+
+    scanned_prompts: list[str] = []
+
+    def deep_handler(messages: list[dict[str, str]]) -> ChunkExtractionResponse:
+        prompt = messages[-1]["content"]
+        scanned_prompts.append(prompt)
+        return ChunkExtractionResponse(
+            facts=[
+                # Duplicate of base fact -> must be filtered out
+                RawExtractedFact(
+                    fact_type="decision",
+                    content="Zatwierdzono udział w targach branżowych.",
+                    utterance_codes=["U003"],
+                ),
+                # Invalid utterance code -> must be filtered out
+                RawExtractedFact(
+                    fact_type="risk",
+                    content="Nieprawidłowy kod cytowania.",
+                    utterance_codes=["U999"],
+                ),
+                # Genuine niche developer fact -> must be kept!
+                RawExtractedFact(
+                    fact_type="risk",
+                    content="Ukryty dług techniczny w kolejce wymaga refaktoru przed deploymentem.",
+                    topic_tags=["dług techniczny", "architektura"],
+                    utterance_codes=["U003", "U004"],
+                    quote="Wymagania techniczne wymagają refaktoru kolejki.",
+                    base_global_importance=0.65,
+                ),
+            ]
+        )
+
+    llm.register_handler(ChunkExtractionResponse, deep_handler)
+
+    deep_facts = await run_role_deep_scan(
+        chunks=chunks,
+        chunk_embeddings=chunk_embeddings,
+        base_facts=base_facts,
+        role=dev_role,
+        glossary=[],
+        llm=llm,
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        top_k=1,
+        enable_embeddings=True,
+    )
+
+    assert len(scanned_prompts) == 1
+    # Selected developer-relevant chunk #1 rather than marketing chunk #0.
+    assert "Chunk #1" in scanned_prompts[0]
+    assert len(deep_facts) == 1
+    assert deep_facts[0].scope == "role_deep_scan"
+    assert deep_facts[0].role_hash == expected_hash
+    assert deep_facts[0].utterance_codes == ["U003", "U004"]
+
+    # Also test keyword fallback mode (enable_embeddings=False)
+    scanned_prompts.clear()
+    deep_facts_kw = await run_role_deep_scan(
+        chunks=chunks,
+        chunk_embeddings={},
+        base_facts=base_facts,
+        role=dev_role,
+        glossary=[],
+        llm=llm,
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        top_k=1,
+        enable_embeddings=False,
+    )
+    assert len(scanned_prompts) == 1
+    assert "Chunk #1" in scanned_prompts[0]
+    assert len(deep_facts_kw) == 1
+    assert deep_facts_kw[0].role_hash == expected_hash
