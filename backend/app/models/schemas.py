@@ -7,7 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-SourceFormat = Literal["txt", "vtt", "srt", "docx", "paste"]
+SourceFormat = Literal["txt", "vtt", "srt", "docx", "paste", "audio"]
+ASRProfileId = Literal["small", "large-v3-turbo"]
 DetectedLanguage = Literal["pl", "en", "mixed"]
 OutputLanguageOption = Literal["auto", "pl", "en"]
 ResolvedOutputLanguage = Literal["pl", "en"]
@@ -220,6 +221,7 @@ class ProgressEvent(BaseModel):
     percent: float = 0.0
     status: Literal["running", "completed", "failed"] = "running"
     run_id: str | None = None
+    meeting_id: str | None = None
     error: str | None = None
 
 
@@ -319,3 +321,40 @@ class HealthResponse(BaseModel):
     installed_models: list[str] = Field(default_factory=list)
     default_model: str
     embedding_model: str
+
+
+class ASRProfileInfo(BaseModel):
+    """Public metadata and local download status for an ASR Whisper profile."""
+
+    id: ASRProfileId
+    label: str
+    model_name: str
+    size_hint: str
+    description: str = ""
+    downloaded: bool = False
+
+
+class ASRStatusResponse(BaseModel):
+    """Response for ``GET /api/asr/status``."""
+
+    available: bool
+    active_device: Literal["cuda", "cpu"]
+    default_profile: ASRProfileId
+    cache_dir: str
+    profiles: list[ASRProfileInfo]
+    downloading_profile: ASRProfileId | None = None
+    download_error: str | None = None
+
+
+class ASRDownloadRequest(BaseModel):
+    """Request payload for ``POST /api/asr/download``."""
+
+    profile: ASRProfileId
+
+
+class ASRDownloadResponse(BaseModel):
+    """Response payload for ``POST /api/asr/download``."""
+
+    status: Literal["already_downloaded", "started", "in_progress"]
+    profile: ASRProfileId
+    downloaded: bool

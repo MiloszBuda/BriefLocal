@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import tempfile
 import unicodedata
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -24,16 +26,31 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 
-from backend.app.config import MODEL_PROFILES, Settings
+from backend.app.asr.provider import (
+    SUPPORTED_AUDIO_EXTENSIONS,
+    ASRProvider,
+    is_audio_filename,
+)
+from backend.app.config import ASR_PROFILES, MODEL_PROFILES, Settings
 from backend.app.db.repositories import (
     GlossaryRepository,
     MeetingRepository,
     MinutesRunRepository,
     RoleRepository,
 )
-from backend.app.exporters import export_docx, export_json, export_markdown
+from backend.app.exporters import (
+    export_docx,
+    export_json,
+    export_markdown,
+    export_transcript_txt,
+    export_transcript_vtt,
+)
 from backend.app.llm.client import LLMClient, LLMError
 from backend.app.models.schemas import (
+    ASRDownloadRequest,
+    ASRDownloadResponse,
+    ASRProfileId,
+    ASRStatusResponse,
     BulletItem,
     GenerateMinutesRequest,
     GlossaryTerm,
@@ -95,6 +112,10 @@ def _get_job_manager(request: Request) -> JobManager:
 
 def _get_orchestrator(request: Request) -> Any:
     return request.app.state.orchestrator
+
+
+def _get_asr(request: Request) -> ASRProvider:
+    return request.app.state.asr
 
 
 def _parse_adhoc_glossary(raw: str | None) -> list[GlossaryTermCreate]:
@@ -284,6 +305,68 @@ async def get_models_config(request: Request) -> ModelsConfigResponse:
 
 
 # ---------------------------------------------------------------------------
+# Local ASR (faster-whisper) Status & Model Downloads
+# ---------------------------------------------------------------------------
+
+
+@router.get("/asr/status", response_model=ASRStatusResponse)
+def get_asr_status(request: Request) -> ASRStatusResponse:
+    return _get_asr(request).get_status()
+
+
+@router.post("/asr/download", response_model=ASRDownloadResponse)
+async def download_asr_model(
+    payload: ASRDownloadRequest,
+    request: Request,
+) -> ASRDownloadResponse:
+    asr = _get_asr(request)
+    if asr.is_model_downloaded(payload.profile):
+        return ASRDownloadResponse(
+            status="already_downloaded",
+            profile=payload.profile,
+            downloaded=True,
+        )
+
+    mark_started = getattr(asr, "mark_download_started", None)
+    if callable(mark_started):
+        transition = mark_started(payload.profile)
+        if transition == "already_downloaded":
+            return ASRDownloadResponse(
+                status="already_downloaded",
+                profile=payload.profile,
+                downloaded=True,
+            )
+        if transition == "in_progress":
+            return ASRDownloadResponse(
+                status="in_progress",
+                profile=payload.profile,
+                downloaded=False,
+            )
+    else:
+        current_status = asr.get_status()
+        if current_status.downloading_profile is not None:
+            return ASRDownloadResponse(
+                status="in_progress",
+                profile=payload.profile,
+                downloaded=False,
+            )
+
+    tasks: set[asyncio.Task[Any]] = request.app.state.asr_download_tasks
+    task = asyncio.create_task(
+        asyncio.to_thread(asr.download_model, payload.profile),
+        name=f"asr-download-{payload.profile}",
+    )
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+
+    return ASRDownloadResponse(
+        status="started",
+        profile=payload.profile,
+        downloaded=False,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Roles CRUD
 # ---------------------------------------------------------------------------
 
@@ -435,6 +518,139 @@ async def upload_meeting(
         source_filename=source_filename,
         raw_text=raw_text,
         adhoc_glossary=parsed_glossary,
+    )
+
+
+@router.post("/meetings/from-audio", response_model=GenerateJobResponse)
+async def create_meeting_from_audio(
+    request: Request,
+    file: UploadFile = File(...),
+    title: str | None = Form(default=None),
+    adhoc_glossary: str | None = Form(default=None),
+    asr_profile: ASRProfileId = Form(default="small"),
+    config_json: str = Form(...),
+) -> GenerateJobResponse:
+    source_filename = file.filename or None
+    if not is_audio_filename(source_filename):
+        supported = ", ".join(sorted(SUPPORTED_AUDIO_EXTENSIONS))
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported audio/video file format. Supported extensions: {supported}.",
+        )
+
+    if asr_profile not in ASR_PROFILES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown ASR profile {asr_profile!r}; expected one of {list(ASR_PROFILES)}.",
+        )
+
+    parsed_glossary = _parse_adhoc_glossary(adhoc_glossary)
+
+    try:
+        gen_request = GenerateMinutesRequest.model_validate_json(config_json)
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid config_json payload: {exc}",
+        ) from exc
+
+    if _get_role_repo(request).get_role(gen_request.role_profile_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Role profile {gen_request.role_profile_id!r} not found.",
+        )
+
+    if gen_request.model_profile not in MODEL_PROFILES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Unknown model profile {gen_request.model_profile!r}; "
+                f"expected one of {list(MODEL_PROFILES)}."
+            ),
+        )
+
+    suffix = Path(source_filename or "audio.wav").suffix.lower() or ".wav"
+    temp_path: Path | None = None
+    total_bytes = 0
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="brieflocal_audio_",
+            suffix=suffix,
+            delete=False,
+        ) as tmp_file:
+            temp_path = Path(tmp_file.name)
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                tmp_file.write(chunk)
+                total_bytes += len(chunk)
+    except Exception as exc:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to read uploaded audio file: {exc}",
+        ) from exc
+    finally:
+        await file.close()
+
+    if total_bytes == 0 or temp_path is None:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded audio/video file is empty.",
+        )
+
+    resolved_title = (
+        title.strip()
+        if title and title.strip()
+        else (Path(source_filename).stem if source_filename else "Nagranie spotkania")
+    )
+    config = PipelineConfig.model_validate(gen_request.model_dump(exclude={"role_profile_id"}))
+
+    job_id = _get_job_manager(request).start_audio_job(
+        audio_path=temp_path,
+        source_filename=source_filename,
+        title=resolved_title,
+        adhoc_glossary=parsed_glossary,
+        asr_profile=asr_profile,
+        role_profile_id=gen_request.role_profile_id,
+        config=config,
+        asr_provider=_get_asr(request),
+        meeting_repo=_get_meeting_repo(request),
+    )
+    return GenerateJobResponse(job_id=job_id)
+
+
+@router.get("/meetings/{meeting_id}/transcript/export")
+def export_meeting_transcript(
+    meeting_id: str,
+    request: Request,
+    format: Literal["txt", "vtt"] = Query(default="txt"),
+) -> Response:
+    meeting = _get_meeting_repo(request).get_meeting(meeting_id)
+    if meeting is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Meeting {meeting_id!r} not found.",
+        )
+
+    disposition = _content_disposition(meeting.title, "transcript", format)
+    if format == "vtt":
+        content_str = export_transcript_vtt(meeting.utterances)
+        return Response(
+            content=content_str.encode("utf-8"),
+            media_type="text/vtt; charset=utf-8",
+            headers={"Content-Disposition": disposition},
+        )
+
+    content_str = export_transcript_txt(meeting.utterances)
+    return Response(
+        content=content_str.encode("utf-8"),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": disposition},
     )
 
 

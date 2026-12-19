@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlparse
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -60,6 +60,37 @@ DEFAULT_MODEL_PROFILE = "fast_4gb"
 DEFAULT_EMBEDDING_MODEL = "bge-m3"
 
 
+@dataclass(frozen=True, slots=True)
+class ASRProfileSpec:
+    """Configuration for a local faster-whisper ASR model profile."""
+
+    id: str
+    label: str
+    model_name: str
+    size_hint: str
+    description: str
+
+
+ASR_PROFILES: dict[str, ASRProfileSpec] = {
+    "small": ASRProfileSpec(
+        id="small",
+        label="Whisper Small · Szybki",
+        model_name="small",
+        size_hint="~500 MB",
+        description="Szybka lokalna transkrypcja PL/EN (domyślny profil).",
+    ),
+    "large-v3-turbo": ASRProfileSpec(
+        id="large-v3-turbo",
+        label="Whisper Turbo · Dokładny",
+        model_name="large-v3-turbo",
+        size_hint="~1.6 GB",
+        description="Najwyższa jakość transkrypcji dla języka polskiego i IT Ponglish.",
+    ),
+}
+
+DEFAULT_ASR_PROFILE = "small"
+
+
 class Settings(BaseSettings):
     """Runtime settings with strict local/offline defaults.
 
@@ -82,10 +113,13 @@ class Settings(BaseSettings):
     ollama_embed_timeout_sec: float = 120.0
 
     # Local storage
+    data_dir: Path | None = None
     db_path: Path = Path("data/summary.db")
+    whisper_cache_dir: Path = Path("data/whisper_cache")
 
     # Model defaults
     default_model_profile: str = DEFAULT_MODEL_PROFILE
+    default_asr_profile: str = DEFAULT_ASR_PROFILE
     embedding_model: str = DEFAULT_EMBEDDING_MODEL
 
     # Chunking defaults (tuned for 4 GB VRAM num_ctx=4096-6144)
@@ -140,6 +174,32 @@ class Settings(BaseSettings):
                 f"Unknown model profile {value!r}; expected one of {list(MODEL_PROFILES)}"
             )
         return value
+
+    @field_validator("default_asr_profile")
+    @classmethod
+    def _validate_asr_profile(cls, value: str) -> str:
+        if value not in ASR_PROFILES:
+            raise ValueError(
+                f"Unknown ASR profile {value!r}; expected one of {list(ASR_PROFILES)}"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _resolve_data_dir_paths(self) -> Settings:
+        if self.data_dir is not None:
+            if "db_path" not in self.model_fields_set:
+                self.db_path = self.data_dir / "summary.db"
+            if "whisper_cache_dir" not in self.model_fields_set:
+                self.whisper_cache_dir = self.data_dir / "whisper_cache"
+        return self
+
+    def get_asr_profile(self, profile_id: str | None = None) -> ASRProfileSpec:
+        key = profile_id or self.default_asr_profile
+        if key not in ASR_PROFILES:
+            raise ValueError(
+                f"Unknown ASR profile {key!r}; expected one of {list(ASR_PROFILES)}"
+            )
+        return ASR_PROFILES[key]
 
     def get_model_profile(self, profile_id: str | None = None) -> ModelProfileSpec:
         key = profile_id or self.default_model_profile

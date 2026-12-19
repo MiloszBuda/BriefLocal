@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,6 +15,8 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.app.api.jobs import JobManager
 from backend.app.api.routes import router as api_router
+from backend.app.asr.provider import ASRProvider
+from backend.app.asr.whisper_provider import FasterWhisperProvider
 from backend.app.config import Settings, get_settings
 from backend.app.db.database import Database
 from backend.app.db.repositories import (
@@ -24,7 +28,10 @@ from backend.app.db.repositories import (
 from backend.app.llm.client import LLMClient
 from backend.app.llm.ollama_client import OllamaClient
 
-_LOOPBACK_ORIGIN_REGEX = r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$"
+_LOOPBACK_ORIGIN_REGEX = (
+    r"^(?:https?://(?:127\.0\.0\.1|localhost|\[::1\]|tauri\.localhost)(?::\d+)?|"
+    r"tauri://localhost)$"
+)
 _DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
@@ -37,6 +44,7 @@ def _build_orchestrator(db: Database, llm: LLMClient, settings: Settings) -> obj
 def create_app(
     settings: Settings | None = None,
     llm_client: LLMClient | None = None,
+    asr_provider: ASRProvider | None = None,
     *,
     frontend_dist: Path | None = None,
     init_db_on_create: bool = True,
@@ -49,6 +57,8 @@ def create_app(
         Optional ``Settings`` instance (defaults to ``get_settings()``).
     llm_client:
         Optional ``LLMClient`` implementation (inject ``MockLLMClient`` in tests).
+    asr_provider:
+        Optional ``ASRProvider`` implementation (inject ``MockASRProvider`` in tests).
     frontend_dist:
         Optional path to built Vite assets (defaults to ``<repo>/frontend/dist``).
     init_db_on_create:
@@ -72,6 +82,12 @@ def create_app(
     else:
         resolved_llm = llm_client
 
+    resolved_asr: ASRProvider = (
+        asr_provider
+        if asr_provider is not None
+        else FasterWhisperProvider(resolved_settings)
+    )
+
     if init_db_on_create:
         db.init_db(seed_presets=True)
 
@@ -85,17 +101,22 @@ def create_app(
             yield
         finally:
             await app.state.job_manager.shutdown()
+            download_tasks = list(app.state.asr_download_tasks)
+            for task in download_tasks:
+                task.cancel()
+            if download_tasks:
+                await asyncio.gather(*download_tasks, return_exceptions=True)
             if owns_llm and isinstance(resolved_llm, OllamaClient):
                 await resolved_llm.aclose()
 
     app = FastAPI(
         title="Summary — Local Personalized Meeting Minutes",
-        version="0.1.0",
+        version="0.2.0",
         description="100% local, offline, role-personalized meeting minutes API.",
         lifespan=lifespan,
     )
 
-    # Strictly loopback-only CORS (localhost / 127.0.0.1 / [::1])
+    # Strictly loopback-only CORS (localhost / 127.0.0.1 / [::1] / Tauri local WebView)
     app.add_middleware(
         CORSMiddleware,
         allow_origin_regex=_LOOPBACK_ORIGIN_REGEX,
@@ -109,6 +130,8 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.db = db
     app.state.llm = resolved_llm
+    app.state.asr = resolved_asr
+    app.state.asr_download_tasks: set[asyncio.Task[Any]] = set()
     app.state.orchestrator = orchestrator
     app.state.job_manager = job_manager
     app.state.role_repo = RoleRepository(db)

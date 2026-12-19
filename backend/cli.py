@@ -3,20 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Annotated, Literal
 
 import typer
 import uvicorn
 
-from backend.app.config import MODEL_PROFILES, Settings, get_settings
+from backend.app.asr import (
+    ASRProvider,
+    FasterWhisperProvider,
+    MockASRProvider,
+    asr_result_to_parsed_transcript,
+    is_audio_filename,
+)
+from backend.app.config import ASR_PROFILES, MODEL_PROFILES, Settings, get_settings
 from backend.app.db.database import Database
 from backend.app.db.repositories import MeetingRepository, RoleRepository
 from backend.app.exporters import export_docx, export_json, export_markdown
 from backend.app.llm.client import LLMClient, LLMError
 from backend.app.llm.mock_client import MockLLMClient
 from backend.app.llm.ollama_client import OllamaClient
-from backend.app.models.schemas import PipelineConfig, ProgressEvent
+from backend.app.models.schemas import ASRProfileId, PipelineConfig, ProgressEvent
 from backend.app.parsers import parse_transcript
 
 app = typer.Typer(
@@ -26,10 +34,23 @@ app = typer.Typer(
 )
 
 
-def _make_settings(db_path: Path | None = None) -> Settings:
+def _make_settings(
+    db_path: Path | None = None,
+    data_dir: Path | None = None,
+) -> Settings:
+    if db_path is not None and data_dir is not None:
+        return Settings(data_dir=data_dir, db_path=db_path)
     if db_path is not None:
         return Settings(db_path=db_path)
+    if data_dir is not None:
+        return Settings(data_dir=data_dir)
     return get_settings()
+
+
+def _build_asr(settings: Settings, *, mock: bool) -> ASRProvider:
+    if mock:
+        return MockASRProvider(cache_dir=settings.whisper_cache_dir)
+    return FasterWhisperProvider(settings)
 
 
 def _build_llm(settings: Settings, *, mock: bool) -> LLMClient:
@@ -62,8 +83,21 @@ def _resolve_role_id(role_repo: RoleRepository, role_query: str) -> str:
 def serve(
     port: Annotated[int, typer.Option("--port", "-p", help="Local loopback port.")] = 8000,
     reload: Annotated[bool, typer.Option("--reload", help="Enable Uvicorn auto-reload.")] = False,
+    data_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--data-dir",
+            help="Optional persistent data directory for summary.db and whisper_cache.",
+        ),
+    ] = None,
 ) -> None:
     """Run the FastAPI server strictly bound to 127.0.0.1."""
+    if data_dir is not None:
+        resolved = data_dir.expanduser().resolve()
+        resolved.mkdir(parents=True, exist_ok=True)
+        os.environ["SUMMARY_DATA_DIR"] = str(resolved)
+        get_settings.cache_clear()
+        typer.echo(f"Using persistent data directory: {resolved}")
     typer.echo(f"Starting Summary server strictly on http://127.0.0.1:{port} (100% local/offline)")
     uvicorn.run(
         "backend.app.main:create_app",
@@ -191,26 +225,62 @@ def summarize(
         Path | None,
         typer.Option("--db-path", help="Optional SQLite DB path for caching/storage."),
     ] = None,
+    data_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--data-dir",
+            help="Optional persistent data directory for summary.db and whisper_cache.",
+        ),
+    ] = None,
+    asr_profile: Annotated[
+        ASRProfileId,
+        typer.Option(
+            "--asr-profile",
+            help="Local Whisper ASR profile for audio/video files (small or large-v3-turbo).",
+        ),
+    ] = "small",
 ) -> None:
-    """Parse a transcript file, run the personalized minutes pipeline, and export results."""
+    """Parse a transcript or audio/video file, run the minutes pipeline, and export results."""
     if model_profile not in MODEL_PROFILES:
         raise typer.BadParameter(
             f"Unknown model profile {model_profile!r}; expected one of {list(MODEL_PROFILES)}."
         )
+    if asr_profile not in ASR_PROFILES:
+        raise typer.BadParameter(
+            f"Unknown ASR profile {asr_profile!r}; expected one of {list(ASR_PROFILES)}."
+        )
     if format == "docx" and output is None:
         raise typer.BadParameter("--output is required when --format is 'docx'.")
 
-    settings = _make_settings(db_path)
+    settings = _make_settings(db_path=db_path, data_dir=data_dir)
     db = Database(settings.db_path)
     db.init_db(seed_presets=True)
 
     role_repo = RoleRepository(db)
     resolved_role_id = _resolve_role_id(role_repo, role)
 
-    raw_bytes = file.read_bytes()
-    parsed = parse_transcript(raw_bytes, filename=file.name)
+    if is_audio_filename(file.name):
+        asr = _build_asr(settings, mock=mock)
+
+        def _on_asr_progress(processed: float, total: float) -> None:
+            pct = (processed / total * 100.0) if total > 0 else 0.0
+            typer.echo(
+                f"[ASR {pct:5.1f}%] {int(processed)}s / {int(total)}s",
+                err=True,
+            )
+
+        asr_result = asr.transcribe(
+            file,
+            profile=asr_profile,
+            on_progress=_on_asr_progress,
+        )
+        parsed = asr_result_to_parsed_transcript(asr_result)
+    else:
+        raw_bytes = file.read_bytes()
+        parsed = parse_transcript(raw_bytes, filename=file.name)
+
     if not parsed.utterances:
-        typer.echo("Error: No utterances found in transcript file.", err=True)
+        typer.echo("Error: No utterances found in input file.", err=True)
         raise typer.Exit(code=1)
 
     meeting_title = title.strip() if title and title.strip() else file.stem
