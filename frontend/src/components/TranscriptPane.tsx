@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Filter, MessageSquareText, Search, Sparkles, X } from 'lucide-react';
+import { Filter, Search, X } from 'lucide-react';
 import type { Utterance } from '../types/api';
 import { formatTimestamp, getSpeakerColor, getSpeakerInitials } from '../utils/format';
 
@@ -49,7 +49,6 @@ export function TranscriptPane({
   useEffect(() => {
     if (highlightedCodes.length === 0) return;
 
-    // If search/speaker filter hides the target utterance, reset filter so user sees it
     const firstCode = highlightedCodes[0];
     const isVisible = filteredUtterances.some((u) => u.utterance_code === firstCode);
     if (!isVisible && (searchQuery || speakerFilter !== 'ALL')) {
@@ -65,16 +64,15 @@ export function TranscriptPane({
   }, [highlightedCodes, highlightTrigger, filteredUtterances, searchQuery, speakerFilter]);
 
   return (
-    <div className="flex flex-col h-full bg-slate-50/70 dark:bg-slate-950/60">
+    <div className="flex flex-col h-full bg-[var(--surface-subtle)]">
       {/* Pane Header & Search */}
-      <div className="shrink-0 px-4 py-3 border-b border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs space-y-2.5">
+      <div className="shrink-0 px-4 py-3 border-b border-[var(--border-strong)] bg-[var(--surface)] space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <MessageSquareText className="h-4 w-4 text-indigo-500" />
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Interaktywna transkrypcja
+          <div className="flex items-baseline gap-2">
+            <h3 className="font-mono text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-secondary)]">
+              Transkrypcja
             </h3>
-            <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            <span className="font-mono text-[11px] text-[var(--ink-muted)]">
               {filteredUtterances.length}/{utterances.length}
             </span>
           </div>
@@ -83,30 +81,29 @@ export function TranscriptPane({
             <button
               type="button"
               onClick={onClearHighlight}
-              className="inline-flex items-center gap-1 rounded-full bg-indigo-100 dark:bg-indigo-950/80 border border-indigo-300 dark:border-indigo-700 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-200/80 dark:hover:bg-indigo-900 transition cursor-pointer"
+              className="citation-chip inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[10px] font-semibold cursor-pointer"
             >
-              <Sparkles className="h-3 w-3" />
-              <span>Cytat: {highlightedCodes.join(', ')}</span>
-              <X className="h-3 w-3 ml-0.5" />
+              <span>{highlightedCodes.join(', ')}</span>
+              <X className="h-3 w-3" />
             </button>
           )}
         </div>
 
         <div className="flex items-center gap-2">
           <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--ink-muted)]" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Szukaj w transkrypcji, po mówcy lub kodzie (np. U012)..."
-              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-8 pr-7 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              placeholder="Szukaj w transkrypcji lub po kodzie (np. U004)..."
+              className="editorial-input w-full pl-8 pr-7 py-1.5 text-xs"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
                 aria-label="Wyczyść wyszukiwanie"
               >
                 <X className="h-3.5 w-3.5" />
@@ -116,12 +113,12 @@ export function TranscriptPane({
 
           {speakers.length > 1 && (
             <div className="relative shrink-0">
-              <Filter className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+              <Filter className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--ink-muted)]" />
               <select
                 value={speakerFilter}
                 onChange={(e) => setSpeakerFilter(e.target.value)}
                 aria-label="Filtruj po mówcy"
-                className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-8 pr-6 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 focus:border-indigo-500 focus:outline-none"
+                className="editorial-input pl-8 pr-5 py-1.5 text-xs font-medium cursor-pointer"
               >
                 <option value="ALL">Wszyscy ({speakers.length})</option>
                 {speakers.map((sp) => (
@@ -136,12 +133,13 @@ export function TranscriptPane({
       </div>
 
       {/* Utterance List */}
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+      <div className="flex-1 overflow-y-auto p-4 space-y-2">
         {filteredUtterances.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-16 text-center text-slate-400">
-            <Search className="h-8 w-8 mb-2 opacity-40" />
-            <p className="text-sm font-medium">Brak pasujących wypowiedzi</p>
-            <p className="text-xs mt-0.5">Zmień frazę wyszukiwania lub wyczyść filtr mówcy.</p>
+          <div className="flex flex-col items-center justify-center py-16 text-center text-[var(--ink-muted)]">
+            <p className="text-xs font-medium text-[var(--ink-secondary)]">
+              Brak pasujących wypowiedzi
+            </p>
+            <p className="text-[11px] mt-1">Zmień frazę wyszukiwania lub wyczyść filtr mówcy.</p>
           </div>
         ) : (
           filteredUtterances.map((u) => {
@@ -160,41 +158,57 @@ export function TranscriptPane({
                   }
                 }}
                 onClick={() => onSelectUtteranceCode?.(u.utterance_code)}
-                className={`group rounded-xl border p-3 transition-all duration-200 ${
+                className={`rounded-[2px] border p-3 transition-all duration-150 cursor-pointer ${
                   isHighlighted
-                    ? 'border-indigo-500 bg-indigo-50/95 dark:bg-indigo-950/60 ring-2 ring-indigo-500/40 shadow-md citation-highlight-pulse'
-                    : 'border-slate-200/80 dark:border-slate-800/90 bg-white dark:bg-slate-900/90 hover:border-slate-300 dark:hover:border-slate-700'
+                    ? 'citation-highlight-pulse'
+                    : 'border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)]/40'
                 }`}
+                style={
+                  isHighlighted
+                    ? {
+                        borderColor: 'var(--accent)',
+                        backgroundColor: 'var(--surface)',
+                        boxShadow: 'inset 3px 0 0 var(--accent)',
+                      }
+                    : undefined
+                }
               >
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <div className="flex items-center gap-2 min-w-0">
                     <span
-                      className={`h-6 w-6 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 border ${colors.bg} ${colors.text} ${colors.border}`}
+                      className={`h-5 w-5 rounded-[2px] flex items-center justify-center font-mono text-[10px] font-semibold shrink-0 border ${colors.bg} ${colors.text} ${colors.border}`}
                     >
                       {getSpeakerInitials(u.speaker)}
                     </span>
-                    <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                    <span className="text-xs font-semibold text-[var(--ink)] truncate">
                       {u.speaker}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0">
                     {ts && (
-                      <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-                        {ts}
-                      </span>
+                      <span className="font-mono text-[10px] text-[var(--ink-muted)]">{ts}</span>
                     )}
                     <span
-                      className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                      className="rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] font-semibold border"
+                      style={
                         isHighlighted
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                      }`}
+                          ? {
+                              backgroundColor: 'var(--accent)',
+                              borderColor: 'var(--accent)',
+                              color: 'var(--accent-fg)',
+                            }
+                          : {
+                              backgroundColor: 'var(--surface-subtle)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--ink-secondary)',
+                            }
+                      }
                     >
                       {u.utterance_code}
                     </span>
                   </div>
                 </div>
-                <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300 whitespace-pre-wrap pl-8">
+                <p className="text-xs leading-relaxed text-[var(--ink-secondary)] whitespace-pre-wrap pl-7">
                   {highlightSearchMatch(u.text, searchQuery)}
                 </p>
               </div>
@@ -215,7 +229,11 @@ function highlightSearchMatch(text: string, query: string) {
     part.toLowerCase() === q.toLowerCase() ? (
       <mark
         key={idx}
-        className="rounded bg-amber-200 dark:bg-amber-700/70 px-0.5 text-slate-900 dark:text-white"
+        className="rounded-[1px] px-0.5 font-semibold"
+        style={{
+          backgroundColor: 'rgba(var(--accent-rgb), 0.22)',
+          color: 'var(--ink)',
+        }}
       >
         {part}
       </mark>

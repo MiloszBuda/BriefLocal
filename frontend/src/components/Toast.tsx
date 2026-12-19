@@ -1,4 +1,4 @@
-import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
+import { AlertCircle, Check, Info, X } from 'lucide-react';
 
 export interface ToastMessage {
   id: string;
@@ -17,41 +17,34 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
 
   return (
     <div
-      className="fixed bottom-5 right-5 z-50 flex flex-col gap-2.5 max-w-sm w-full pointer-events-none"
+      className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"
       aria-live="polite"
     >
       {toasts.map((toast) => {
-        const styles =
-          toast.type === 'success'
-            ? 'border-emerald-200 bg-white dark:border-emerald-800/70 dark:bg-slate-900 text-slate-900 dark:text-slate-100'
-            : toast.type === 'error'
-              ? 'border-rose-200 bg-white dark:border-rose-800/70 dark:bg-slate-900 text-slate-900 dark:text-slate-100'
-              : 'border-indigo-200 bg-white dark:border-indigo-800/70 dark:bg-slate-900 text-slate-900 dark:text-slate-100';
-
         const Icon =
-          toast.type === 'success'
-            ? CheckCircle2
-            : toast.type === 'error'
-              ? AlertCircle
-              : Info;
+          toast.type === 'success' ? Check : toast.type === 'error' ? AlertCircle : Info;
 
-        const iconColor =
-          toast.type === 'success'
-            ? 'text-emerald-500'
-            : toast.type === 'error'
-              ? 'text-rose-500'
-              : 'text-indigo-500';
+        const leftColor =
+          toast.type === 'error'
+            ? '#B91C1C'
+            : toast.type === 'success'
+              ? 'var(--ink)'
+              : 'var(--accent)';
 
         return (
           <div
             key={toast.id}
-            className={`pointer-events-auto flex items-start gap-3 rounded-xl border px-4 py-3 shadow-lg transition-all ${styles}`}
+            className="editorial-card pointer-events-auto flex items-start gap-2.5 px-3.5 py-3 shadow-lg"
+            style={{ borderLeftWidth: '3px', borderLeftColor: leftColor }}
           >
-            <Icon className={`h-5 w-5 shrink-0 mt-0.5 ${iconColor}`} />
+            <Icon
+              className="h-4 w-4 shrink-0 mt-0.5"
+              style={{ color: leftColor }}
+            />
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-semibold leading-snug">{toast.title}</p>
+              <p className="text-xs font-semibold text-[var(--ink)] leading-snug">{toast.title}</p>
               {toast.description && (
-                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400 break-words">
+                <p className="mt-0.5 text-[11px] text-[var(--ink-secondary)] break-words">
                   {toast.description}
                 </p>
               )}
@@ -59,10 +52,10 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
-              className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
               aria-label="Zamknij powiadomienie"
             >
-              <X className="h-4 w-4" />
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
         );

@@ -1,25 +1,13 @@
 import { useEffect, useState } from 'react';
-import {
-  Activity,
-  ChevronDown,
-  ChevronUp,
-  Clock,
-  Cpu,
-  Edit3,
-  GitCompare,
-  Globe,
-  RotateCcw,
-  Sparkles,
-  Users,
-  Zap,
-} from 'lucide-react';
+import { Edit3, GitCompare, Info, RotateCcw } from 'lucide-react';
 import type {
   MeetingDetail,
   MinutesDocument,
   MinutesRunDetail,
+  ModelProfile,
   RoleProfile,
 } from '../types/api';
-import { formatDuration, LANGUAGE_LABELS } from '../utils/format';
+import { formatDuration, getShortModelLabelById } from '../utils/format';
 import { ExportToolbar } from './ExportToolbar';
 import { MinutesPane } from './MinutesPane';
 import { RoleCompareModal } from './RoleCompareModal';
@@ -29,7 +17,9 @@ interface SplitViewWorkspaceProps {
   meeting: MeetingDetail;
   run: MinutesRunDetail;
   roles: RoleProfile[];
+  modelProfiles: ModelProfile[];
   savingEdits: boolean;
+  sidebarCollapsed: boolean;
   onSaveEdits: (doc: MinutesDocument) => Promise<void>;
   onResetEdits: () => Promise<void>;
   onSelectExistingRun: (runId: string) => void;
@@ -41,7 +31,9 @@ export function SplitViewWorkspace({
   meeting,
   run,
   roles,
+  modelProfiles,
   savingEdits,
+  sidebarCollapsed,
   onSaveEdits,
   onResetEdits,
   onSelectExistingRun,
@@ -56,7 +48,7 @@ export function SplitViewWorkspace({
   const [highlightedCodes, setHighlightedCodes] = useState<string[]>([]);
   const [highlightTrigger, setHighlightTrigger] = useState(0);
   const [compareOpen, setCompareOpen] = useState(false);
-  const [showMetrics, setShowMetrics] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
 
   // Sync draft when run changes or edits are saved/reset
   useEffect(() => {
@@ -88,7 +80,6 @@ export function SplitViewWorkspace({
 
   const handleQuickRoleChange = (targetRoleId: string) => {
     if (targetRoleId === run.role_profile_id) return;
-    // Check if we already have a run for this role
     const existing = meeting.runs.find((r) => r.role_profile_id === targetRoleId);
     if (existing) {
       onSelectExistingRun(existing.id);
@@ -98,136 +89,62 @@ export function SplitViewWorkspace({
   };
 
   const metrics = run.metrics ?? {};
+  const modelDisplay = getShortModelLabelById(
+    run.config?.model_profile || run.config?.model_name,
+    modelProfiles,
+  );
 
   return (
     <div className="flex flex-col h-screen overflow-hidden">
-      {/* Workspace Top Bar */}
-      <header className="shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-3 space-y-2.5">
+      {/* 100% Opaque Matte Top Bar */}
+      <header
+        className={`shrink-0 border-b border-[var(--border-strong)] bg-[var(--surface)] px-5 py-3 space-y-2.5 ${
+          sidebarCollapsed ? 'pl-16' : ''
+        }`}
+      >
         <div className="flex items-center justify-between gap-4 flex-wrap">
-          {/* Title & Metadata */}
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white truncate max-w-md">
+          {/* Left: Title + Quick Role Switcher + Actions */}
+          <div className="flex items-center gap-3 flex-wrap min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="text-sm font-semibold text-[var(--ink)] truncate max-w-xs sm:max-w-md">
                 {meeting.title}
               </h2>
-              <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-slate-600 dark:text-slate-300">
-                .{meeting.source_format}
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
-                <Globe className="h-3 w-3" />
-                {LANGUAGE_LABELS[meeting.detected_language] ?? meeting.detected_language}
-              </span>
               {hasEditedVersion && (
-                <span className="rounded-md bg-amber-100 dark:bg-amber-950/70 border border-amber-200 dark:border-amber-800 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                  Edytowane ręcznie
+                <span className="rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--ink-secondary)] shrink-0">
+                  Edytowane
                 </span>
               )}
               {run.config?.mode === 'baseline' && (
-                <span className="inline-flex items-center gap-1 rounded-md bg-purple-100 dark:bg-purple-950/70 px-2 py-0.5 text-[10px] font-semibold text-purple-700 dark:text-purple-300">
-                  <Zap className="h-3 w-3" />
-                  Baseline (1 prompt)
+                <span className="rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--ink-secondary)] shrink-0">
+                  Baseline
                 </span>
               )}
             </div>
-          </div>
 
-          {/* Export Toolbar */}
-          <ExportToolbar
-            runId={run.id}
-            activeDoc={editMode ? draftDoc : effectiveDoc}
-            hasEditedVersion={hasEditedVersion}
-            onNotify={onNotify}
-          />
-        </div>
+            <div className="hidden sm:block h-4 w-px bg-[var(--border-strong)]" />
 
-        {/* Second Row: Quick Role Switcher + Compare + Edit Mode + Metrics Toggle */}
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* Quick Role Switcher */}
-            <div className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200/80 dark:border-indigo-800/80 bg-indigo-50/70 dark:bg-indigo-950/40 px-2.5 py-1">
-              <Users className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-              <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
-                Rola:
-              </span>
-              <select
-                value={run.role_profile_id}
-                onChange={(e) => handleQuickRoleChange(e.target.value)}
-                aria-label="Przełącz profil roli"
-                className="bg-transparent text-xs font-bold text-indigo-900 dark:text-indigo-100 focus:outline-none cursor-pointer pr-1"
-              >
-                {roles.map((r) => {
-                  const cachedRun = meeting.runs.find((mr) => mr.role_profile_id === r.id);
-                  return (
-                    <option
-                      key={r.id}
-                      value={r.id}
-                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                    >
-                      {r.name} {cachedRun ? '✓ (gotowe)' : '⚡ (generuj z cache)'}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
+            {/* Clean Role Switcher */}
+            <select
+              value={run.role_profile_id}
+              onChange={(e) => handleQuickRoleChange(e.target.value)}
+              aria-label="Przełącz rolę"
+              className="editorial-input px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+            >
+              {roles.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
 
-            {/* Existing Role Run Quick Pills */}
-            {meeting.runs.length > 1 && (
-              <div className="hidden xl:flex items-center gap-1">
-                {meeting.runs.slice(0, 4).map((mr) => (
-                  <button
-                    key={mr.id}
-                    type="button"
-                    onClick={() => onSelectExistingRun(mr.id)}
-                    className={`rounded-lg px-2 py-1 text-[11px] font-medium transition cursor-pointer ${
-                      mr.id === run.id
-                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    {mr.role_name}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Compare 2 Roles Button */}
             <button
               type="button"
               onClick={() => setCompareOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer"
+              className="btn-editorial-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
             >
-              <GitCompare className="h-3.5 w-3.5" />
-              Porównaj 2 role
+              <GitCompare className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+              <span>Porównaj</span>
             </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowMetrics((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-            >
-              <Activity className="h-3.5 w-3.5 text-indigo-500" />
-              <span>Metryki</span>
-              {showMetrics ? (
-                <ChevronUp className="h-3 w-3" />
-              ) : (
-                <ChevronDown className="h-3 w-3" />
-              )}
-            </button>
-
-            {hasEditedVersion && !editMode && (
-              <button
-                type="button"
-                onClick={handleResetToAi}
-                disabled={savingEdits}
-                title="Przywróć wersję wygenerowaną przez AI"
-                className="inline-flex items-center gap-1 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 px-2.5 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition cursor-pointer"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Reset AI
-              </button>
-            )}
 
             <button
               type="button"
@@ -239,62 +156,87 @@ export function SplitViewWorkspace({
                   setEditMode(true);
                 }
               }}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                editMode
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-400'
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
+                editMode ? 'btn-editorial-primary' : 'btn-editorial-secondary'
               }`}
             >
               <Edit3 className="h-3.5 w-3.5" />
-              {editMode ? 'Edytujesz...' : 'Edytuj ręcznie'}
+              <span>{editMode ? 'Anuluj edycję' : 'Edytuj'}</span>
+            </button>
+
+            {hasEditedVersion && !editMode && (
+              <button
+                type="button"
+                onClick={handleResetToAi}
+                disabled={savingEdits}
+                title="Przywróć wersję oryginalną"
+                className="btn-editorial-secondary inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                <span>Reset</span>
+              </button>
+            )}
+
+            {/* Szczegóły Toggle (Default OFF) */}
+            <button
+              type="button"
+              onClick={() => setShowDetails((v) => !v)}
+              aria-pressed={showDetails}
+              className="btn-editorial-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+              style={
+                showDetails
+                  ? {
+                      borderColor: 'var(--accent)',
+                      color: 'var(--accent)',
+                      backgroundColor: 'rgba(var(--accent-rgb), 0.08)',
+                    }
+                  : undefined
+              }
+            >
+              <Info className="h-3.5 w-3.5" />
+              <span>Szczegóły</span>
             </button>
           </div>
+
+          {/* Right: Export Controls */}
+          <ExportToolbar
+            runId={run.id}
+            activeDoc={editMode ? draftDoc : effectiveDoc}
+            hasEditedVersion={hasEditedVersion}
+            onNotify={onNotify}
+          />
         </div>
 
-        {/* Collapsible Metrics Strip */}
-        {showMetrics && (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 px-3.5 py-2 flex items-center flex-wrap gap-x-5 gap-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
-            <span className="inline-flex items-center gap-1 font-mono">
-              <Cpu className="h-3.5 w-3.5 text-indigo-500" />
-              {run.config?.model_name || run.config?.model_profile || 'qwen3:4b'}
-            </span>
+        {/* Details Metrics Bar — Visible ONLY when Szczegóły is toggled ON */}
+        {showDetails && (
+          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 flex items-center flex-wrap gap-x-5 gap-y-1 font-mono text-[11px] text-[var(--ink-secondary)]">
+            <span>Model: {modelDisplay}</span>
             {typeof metrics.total_seconds === 'number' && (
-              <span className="inline-flex items-center gap-1 font-mono">
-                <Clock className="h-3.5 w-3.5 text-emerald-500" />
-                Czas: {formatDuration(metrics.total_seconds)}
-              </span>
+              <span>Czas: {formatDuration(metrics.total_seconds)}</span>
             )}
-            {typeof metrics.llm_calls === 'number' && (
-              <span className="font-mono">Wywołania LLM: {metrics.llm_calls}</span>
-            )}
-            {typeof metrics.chunks_count === 'number' && (
-              <span className="font-mono">Chunki: {metrics.chunks_count}</span>
-            )}
+            {typeof metrics.llm_calls === 'number' && <span>Wywołania: {metrics.llm_calls}</span>}
+            {typeof metrics.chunks_count === 'number' && <span>Segmenty: {metrics.chunks_count}</span>}
             {typeof metrics.facts_extracted === 'number' && (
-              <span className="font-mono">
+              <span>
                 Fakty: {metrics.facts_extracted}
                 {typeof metrics.facts_after_dedup === 'number'
-                  ? ` → ${metrics.facts_after_dedup} po Reduce`
+                  ? ` → ${metrics.facts_after_dedup}`
                   : ''}
               </span>
             )}
-            {metrics.cache_hit && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950 px-2 py-0.5 font-semibold text-emerald-700 dark:text-emerald-300">
-                <Sparkles className="h-3 w-3" />
-                Cache Hit (SQLite)
-              </span>
-            )}
+            {Boolean(metrics.cache_hit) && <span>Cache: trafienie</span>}
           </div>
         )}
       </header>
 
-      {/* Main Split-View: Left Minutes, Right Interactive Transcript */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800 overflow-hidden">
+      {/* Main Split-View: Left Editorial Minutes, Right Interactive Transcript */}
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-strong)] overflow-hidden">
         <div className="lg:col-span-7 min-h-0 h-full overflow-hidden">
           <MinutesPane
             document={editMode ? draftDoc : effectiveDoc}
             utterances={meeting.utterances}
             editMode={editMode}
+            showDetails={showDetails}
             hasEditedVersion={hasEditedVersion}
             savingEdits={savingEdits}
             activeHighlightedCodes={highlightedCodes}
@@ -318,7 +260,7 @@ export function SplitViewWorkspace({
         </div>
       </div>
 
-      {/* Side-by-side 2-Role Comparison Modal */}
+      {/* Side-by-Side 2-Role Comparison Modal */}
       <RoleCompareModal
         open={compareOpen}
         onClose={() => setCompareOpen(false)}

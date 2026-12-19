@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Copy, Download, FileCode, FileText, FileType } from 'lucide-react';
+import { Check, Copy, Download } from 'lucide-react';
 import { apiClient } from '../api/client';
 import type { MinutesDocument } from '../types/api';
 import { minutesToMarkdown } from '../utils/markdown';
@@ -58,8 +58,8 @@ export function ExportToolbar({
       setCopied(true);
       onNotify(
         'success',
-        'Skopiowano Markdown do schowka',
-        hasEditedVersion ? 'Uwzględniono Twoje ręczne poprawki.' : undefined,
+        'Skopiowano do schowka',
+        hasEditedVersion ? 'Uwzględniono ręczne poprawki.' : undefined,
       );
       setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -69,54 +69,56 @@ export function ExportToolbar({
 
   return (
     <div className="flex items-center gap-1.5 flex-wrap">
-      <button
-        type="button"
-        onClick={handleCopyMarkdown}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition cursor-pointer"
-        title="Kopiuj minutes jako Markdown"
-      >
-        {copied ? (
-          <Check className="h-3.5 w-3.5 text-emerald-500" />
-        ) : (
-          <Copy className="h-3.5 w-3.5 text-slate-500" />
-        )}
-        <span>{copied ? 'Skopiowano' : 'Kopiuj MD'}</span>
-      </button>
-
-      <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 overflow-hidden divide-x divide-slate-200 dark:divide-slate-700">
+      <div className="inline-flex items-center rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface)] overflow-hidden divide-x divide-[var(--border-strong)]">
         <button
           type="button"
           onClick={() => handleDownload('md')}
           disabled={downloading !== null}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 transition cursor-pointer"
+          className="px-2.5 py-1.5 font-mono text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)] disabled:opacity-45 transition cursor-pointer"
           title="Pobierz Markdown (.md)"
         >
-          <FileText className="h-3.5 w-3.5 text-indigo-500" />
-          <span>.MD</span>
+          MD
         </button>
         <button
           type="button"
           onClick={() => handleDownload('docx')}
           disabled={downloading !== null}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 transition cursor-pointer"
-          title="Pobierz Microsoft Word (.docx)"
+          className="px-2.5 py-1.5 font-mono text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)] disabled:opacity-45 transition cursor-pointer"
+          title="Pobierz Word (.docx)"
         >
-          <FileType className="h-3.5 w-3.5 text-blue-500" />
-          <span>.DOCX</span>
+          DOCX
         </button>
         <button
           type="button"
           onClick={() => handleDownload('json')}
           disabled={downloading !== null}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 transition cursor-pointer"
-          title="Pobierz strukturę JSON z metrykami (.json)"
+          className="px-2.5 py-1.5 font-mono text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)] disabled:opacity-45 transition cursor-pointer"
+          title="Pobierz JSON (.json)"
         >
-          <FileCode className="h-3.5 w-3.5 text-amber-500" />
-          <span>.JSON</span>
+          JSON
         </button>
       </div>
+
+      <button
+        type="button"
+        onClick={handleCopyMarkdown}
+        className="btn-editorial-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+        title="Kopiuj notatki jako Markdown"
+      >
+        {copied ? (
+          <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+        ) : (
+          <Copy className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+        )}
+        <span>{copied ? 'Skopiowano' : 'Kopiuj'}</span>
+      </button>
+
       {downloading && (
-        <Download className="h-3.5 w-3.5 text-indigo-500 animate-bounce" aria-label="Pobieranie" />
+        <Download
+          className="h-3.5 w-3.5 animate-bounce"
+          style={{ color: 'var(--accent)' }}
+          aria-label="Pobieranie"
+        />
       )}
     </div>
   );

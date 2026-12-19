@@ -1,14 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import {
-  Copy,
-  Plus,
-  RotateCcw,
-  Save,
-  Shield,
-  Sliders,
-  Trash2,
-  Users,
-} from 'lucide-react';
+import { Copy, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { TagInput } from '../components/TagInput';
 import type {
@@ -41,9 +32,15 @@ interface RolesPageProps {
   roles: RoleProfile[];
   onRolesChanged: (next: RoleProfile[]) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
+  sidebarCollapsed: boolean;
 }
 
-export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
+export function RolesPage({
+  roles,
+  onRolesChanged,
+  onNotify,
+  sidebarCollapsed,
+}: RolesPageProps) {
   const [selectedId, setSelectedId] = useState<string | 'NEW'>(roles[0]?.id ?? 'NEW');
   const [form, setForm] = useState<RoleProfilePayload>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
@@ -109,7 +106,7 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
       return;
     }
     if (form.focus_topics.length === 0) {
-      onNotify('error', 'Dodaj przynajmniej jeden temat w polu Fokus roli');
+      onNotify('error', 'Dodaj przynajmniej jeden temat priorytetowy');
       return;
     }
 
@@ -125,7 +122,7 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
         const refreshed = await apiClient.listRoles();
         onRolesChanged(refreshed);
         setSelectedId(created.id);
-        onNotify('success', `Utworzono profil roli „${created.name}”`);
+        onNotify('success', `Utworzono profil „${created.name}”`);
       } else {
         const updated = await apiClient.updateRole(selectedId, payload);
         const refreshed = await apiClient.listRoles();
@@ -171,7 +168,7 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
       if (selectedId !== 'NEW' && !refreshed.some((r) => r.id === selectedId)) {
         setSelectedId(refreshed[0]?.id ?? 'NEW');
       }
-      onNotify('success', 'Przywrócono 5 domyślnych presetów ról');
+      onNotify('success', 'Przywrócono domyślne profile ról');
     } catch (err) {
       onNotify(
         'error',
@@ -185,44 +182,39 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
 
   return (
     <div className="h-screen overflow-y-auto">
-      <div className="max-w-6xl mx-auto py-8 px-6 space-y-6">
+      <div className={`max-w-6xl mx-auto py-9 px-6 space-y-6 ${sidebarCollapsed ? 'pl-16' : ''}`}>
         {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[var(--border-strong)] pb-4">
           <div>
-            <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400 text-xs font-semibold mb-1">
-              <Users className="h-4 w-4" />
-              <span>Personalizacja scoringu i selekcji</span>
-            </div>
-            <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            <p className="font-mono text-[11px] uppercase tracking-widest text-[var(--ink-muted)]">
+              Personalizacja
+            </p>
+            <h2 className="mt-1 text-2xl font-semibold tracking-tight text-[var(--ink)]">
               Profile ról
             </h2>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Konfiguruj wbudowane 5 presetów lub twórz własne role decydujące o wagach tematów,
-              puli gwarantowanej i szczegółowości.
-            </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={() => void handleResetPresets()}
               disabled={resetting}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer disabled:opacity-50"
+              className="btn-editorial-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium cursor-pointer"
             >
               <RotateCcw className={`h-3.5 w-3.5 ${resetting ? 'animate-spin' : ''}`} />
-              Przywróć presety
+              Przywróć domyślne
             </button>
             <button
               type="button"
               onClick={startNewRole}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition cursor-pointer"
+              className="btn-editorial-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               Nowa rola
             </button>
           </div>
-        </div>
+        </header>
 
-        {/* Two Column Master-Detail */}
+        {/* Master-Detail */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Role List */}
           <div className="lg:col-span-4 space-y-2">
@@ -233,67 +225,59 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
                   key={role.id}
                   type="button"
                   onClick={() => setSelectedId(role.id)}
-                  className={`w-full text-left rounded-2xl border p-4 transition cursor-pointer ${
+                  className="editorial-card w-full text-left p-3.5 transition cursor-pointer hover:bg-[var(--surface-hover)]/40"
+                  style={
                     active
-                      ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40 ring-1 ring-indigo-500/30 shadow-xs'
-                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
-                  }`}
+                      ? {
+                          borderLeftWidth: '3px',
+                          borderLeftColor: 'var(--accent)',
+                        }
+                      : undefined
+                  }
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    <span className="text-sm font-semibold text-[var(--ink)] truncate">
                       {role.name}
                     </span>
-                    {role.is_preset ? (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
-                        <Shield className="h-2.5 w-2.5" />
-                        Preset
-                      </span>
-                    ) : (
-                      <span className="rounded-md bg-indigo-100 dark:bg-indigo-950 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 shrink-0">
-                        Własna
-                      </span>
-                    )}
+                    <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--ink-muted)] shrink-0">
+                      {role.is_preset ? 'Preset' : 'Własna'}
+                    </span>
                   </div>
-                  <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                  <p className="mt-1.5 text-xs text-[var(--ink-secondary)] line-clamp-2">
                     {role.focus_topics.join(' · ')}
                   </p>
-                  <div className="mt-2.5 flex items-center gap-2 text-[11px] text-slate-400">
-                    <span>Poziom: {DETAIL_LEVEL_LABELS[role.detail_level]}</span>
-                    <span>·</span>
-                    <span>Max: {role.max_bullets} pkt</span>
+                  <div className="mt-2 font-mono text-[10px] text-[var(--ink-muted)]">
+                    {DETAIL_LEVEL_LABELS[role.detail_level]} · max {role.max_bullets} pkt
                   </div>
                 </button>
               );
             })}
 
             {selectedId === 'NEW' && (
-              <div className="rounded-2xl border border-dashed border-indigo-400 bg-indigo-50/50 dark:bg-indigo-950/30 p-4 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
-                + Tworzenie nowego profilu roli...
+              <div
+                className="editorial-card border-dashed p-3.5 text-xs font-medium text-[var(--ink)]"
+                style={{ borderLeftWidth: '3px', borderLeftColor: 'var(--accent)' }}
+              >
+                + Nowy profil roli
               </div>
             )}
           </div>
 
           {/* Editor Form */}
-          <form
-            onSubmit={handleSave}
-            className="lg:col-span-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-xs space-y-5"
-          >
-            <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <Sliders className="h-4 w-4 text-indigo-500" />
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  {selectedId === 'NEW'
-                    ? 'Nowy profil roli'
-                    : `Edycja: ${selectedRole?.name ?? ''}`}
-                </h3>
-              </div>
+          <form onSubmit={handleSave} className="lg:col-span-8 editorial-card p-6 space-y-5">
+            <div className="flex items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
+              <h3 className="text-sm font-semibold uppercase tracking-wider text-[var(--ink)]">
+                {selectedId === 'NEW'
+                  ? 'Nowy profil roli'
+                  : `Edycja: ${selectedRole?.name ?? ''}`}
+              </h3>
 
               {selectedRole && (
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={duplicateSelected}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
+                    className="btn-editorial-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium cursor-pointer"
                   >
                     <Copy className="h-3.5 w-3.5" />
                     Duplikuj
@@ -303,7 +287,7 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
                       type="button"
                       onClick={() => void handleDelete()}
                       disabled={deleting}
-                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 dark:border-rose-900 px-2.5 py-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition cursor-pointer"
+                      className="btn-editorial-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 dark:text-rose-400 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       Usuń
@@ -317,7 +301,7 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
             <div>
               <label
                 htmlFor="role-name"
-                className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5"
+                className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1.5"
               >
                 Nazwa roli
               </label>
@@ -328,38 +312,38 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 placeholder="np. Security Architect / QA Lead"
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 py-2.5 text-sm font-medium text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:bg-white dark:focus:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                className="editorial-input w-full px-3 py-2 text-sm font-medium"
               />
             </div>
 
             {/* Focus Topics */}
             <TagInput
-              label="Tematy priorytetowe (focus_topics)"
-              helperText="Embeddingi bge-m3 oraz scorer LLM premiują fakty powiązane z tymi tematami."
+              label="Tematy priorytetowe"
+              helperText="Fakty powiązane z tymi tematami są wyróżniane w podsumowaniu dla tej roli."
               tags={form.focus_topics}
               onChange={(focus_topics) => setForm({ ...form, focus_topics })}
               placeholder="np. architektura, API, wydajność, budżet..."
-              variant="indigo"
+              variant="accent"
             />
 
             {/* Deprioritize */}
             <TagInput
-              label="Tematy obniżające wagę (deprioritize)"
-              helperText="Tematy mniej istotne dla tej roli (obniżają role_relevance, nie usuwają globalnych decyzji)."
+              label="Tematy o niższym priorytecie"
+              helperText="Wątki mniej istotne dla tej roli — ograniczane na rzecz priorytetów."
               tags={form.deprioritize}
               onChange={(deprioritize) => setForm({ ...form, deprioritize })}
               placeholder="np. mikroszczegóły CI, szczegóły sprzedażowe..."
-              variant="slate"
+              variant="neutral"
             />
 
-            {/* Always Include Checkboxes */}
+            {/* Always Include */}
             <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-                Pula gwarantowana globalnie (always_include)
+              <label className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)]">
+                Zawsze uwzględniaj
               </label>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 mb-2.5">
-                Typy faktów o wysokiej ważności globalnej, które zawsze pojawią się w minutes mimo
-                personalizacji.
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)] mb-2.5">
+                Kategorie ustaleń o wysokiej wadze globalnej, które pozostają widoczne niezależnie od
+                roli.
               </p>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {ALL_FACT_TYPES.map((ft) => {
@@ -367,17 +351,18 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
                   return (
                     <label
                       key={ft}
-                      className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                      className={`flex items-center gap-2 rounded-[2px] border px-3 py-2 text-xs font-medium transition cursor-pointer ${
                         checked
-                          ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200'
-                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                          ? 'border-[var(--ink)] bg-[var(--surface-subtle)] text-[var(--ink)]'
+                          : 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]'
                       }`}
                     >
                       <input
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleAlwaysInclude(ft)}
-                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        className="rounded-[1px] cursor-pointer"
+                        style={{ accentColor: 'var(--accent)' }}
                       />
                       <span>{FACT_TYPE_LABELS[ft]}</span>
                     </label>
@@ -387,9 +372,9 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
             </div>
 
             {/* Detail Level & Max Bullets */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-[var(--border-subtle)]">
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-2">
+                <label className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-2">
                   Poziom szczegółowości
                 </label>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -398,10 +383,10 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
                       key={lvl}
                       type="button"
                       onClick={() => setForm({ ...form, detail_level: lvl })}
-                      className={`rounded-xl border px-2.5 py-2 text-xs font-semibold transition cursor-pointer ${
+                      className={`rounded-[2px] border px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
                         form.detail_level === lvl
-                          ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                          ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)] border-[var(--cta-bg)]'
+                          : 'bg-[var(--surface)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
                       }`}
                     >
                       {lvl === 'low' ? 'Niski' : lvl === 'medium' ? 'Średni' : 'Wysoki'}
@@ -414,11 +399,11 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
                 <div className="flex items-center justify-between mb-2">
                   <label
                     htmlFor="max-bullets"
-                    className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                    className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)]"
                   >
-                    Limit punktów (max_bullets)
+                    Maksymalna liczba punktów
                   </label>
-                  <span className="rounded-md bg-indigo-50 dark:bg-indigo-950 px-2 py-0.5 font-mono text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                  <span className="font-mono text-xs font-semibold text-[var(--ink)]">
                     {form.max_bullets}
                   </span>
                 </div>
@@ -429,28 +414,29 @@ export function RolesPage({ roles, onRolesChanged, onNotify }: RolesPageProps) {
                   max={25}
                   value={form.max_bullets}
                   onChange={(e) => setForm({ ...form, max_bullets: Number(e.target.value) })}
-                  className="w-full accent-indigo-600 cursor-pointer"
+                  className="w-full cursor-pointer"
+                  style={{ accentColor: 'var(--accent)' }}
                 />
-                <div className="flex justify-between text-[10px] text-slate-400 mt-0.5">
-                  <span>5 (Executive)</span>
-                  <span>14 (Standard)</span>
-                  <span>25 (Pełny)</span>
+                <div className="flex justify-between font-mono text-[10px] text-[var(--ink-muted)] mt-0.5">
+                  <span>5</span>
+                  <span>14</span>
+                  <span>25</span>
                 </div>
               </div>
             </div>
 
-            <div className="flex justify-end pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex justify-end pt-4 border-t border-[var(--border-subtle)]">
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition cursor-pointer disabled:opacity-50"
+                className="btn-editorial-primary inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold cursor-pointer"
               >
-                <Save className="h-4 w-4" />
+                <Save className="h-3.5 w-3.5" />
                 {saving
                   ? 'Zapisywanie...'
                   : selectedId === 'NEW'
                     ? 'Utwórz rolę'
-                    : 'Zapisz zmiany'}
+                    : 'Zapisz'}
               </button>
             </div>
           </form>

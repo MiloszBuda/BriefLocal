@@ -1,23 +1,15 @@
 import { useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
-  BookMarked,
   ChevronDown,
   ChevronUp,
-  Cpu,
   FileText,
   FileUp,
-  Globe,
-  Layers,
   Plus,
-  SearchCode,
-  ShieldAlert,
-  ShieldCheck,
-  Sparkles,
+  SlidersHorizontal,
   Trash2,
-  UploadCloud,
-  Users,
-  Zap,
+  Upload,
+  X,
 } from 'lucide-react';
 import type {
   AdhocGlossaryEntry,
@@ -26,28 +18,29 @@ import type {
   OutputLanguage,
   RoleProfile,
 } from '../types/api';
+import { getShortModelLabel } from '../utils/format';
 
 const FALLBACK_MODEL_PROFILES: ModelProfile[] = [
   {
     id: 'fast_4gb',
-    label: 'Fast 4GB (Qwen3 4B)',
+    label: 'Qwen3 4B · Szybki',
     model_name: 'qwen3:4b',
-    description: 'Zoptymalizowany pod 4 GB VRAM (GTX 1650). Szybka ekstrakcja JSON.',
-    vram_hint: '~2.5 GB VRAM',
+    description: 'Szybkie przetwarzanie lokalne.',
+    vram_hint: '',
   },
   {
     id: 'polish_7b',
-    label: 'Polish 7B (Bielik Minitron)',
-    model_name: 'hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M',
-    description: 'Polski model SpeakLeash — świetny do spotkań PL i Ponglish.',
-    vram_hint: '~4.5 GB VRAM',
+    label: 'Bielik 7B · Polski',
+    model_name: 'bielik-7b',
+    description: 'Model zoptymalizowany pod język polski.',
+    vram_hint: '',
   },
   {
     id: 'quality_8b',
-    label: 'Quality 8B (Qwen3 8B)',
+    label: 'Qwen3 8B · Dokładny',
     model_name: 'qwen3:8b',
-    description: 'Wyższa jakość syntezy i weryfikacji (do benchmarków / mocniejszego GPU).',
-    vram_hint: '~5.2 GB VRAM',
+    description: 'Wyższa dokładność syntezy i weryfikacji.',
+    vram_hint: '',
   },
 ];
 
@@ -73,18 +66,20 @@ export interface UploadAndGenerateData {
 interface UploadPanelProps {
   roles: RoleProfile[];
   modelProfiles: ModelProfile[];
-  installedModels: string[];
   ollamaReachable: boolean;
   submitting: boolean;
+  sidebarCollapsed: boolean;
+  onOpenSettings: () => void;
   onSubmit: (data: UploadAndGenerateData) => void;
 }
 
 export function UploadPanel({
   roles,
   modelProfiles,
-  installedModels,
   ollamaReachable,
   submitting,
+  sidebarCollapsed,
+  onOpenSettings,
   onSubmit,
 }: UploadPanelProps) {
   const [inputMode, setInputMode] = useState<'file' | 'paste'>('file');
@@ -95,29 +90,54 @@ export function UploadPanel({
 
   const [roleId, setRoleId] = useState<string>('');
   const [modelProfile, setModelProfile] = useState<string>('fast_4gb');
-  const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>('auto');
 
+  // Options popup state
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>('auto');
   const [enableDeepScan, setEnableDeepScan] = useState(false);
   const [enableLlmVerification, setEnableLlmVerification] = useState(true);
   const [strictVerification, setStrictVerification] = useState(false);
-  const [isBaseline, setIsBaseline] = useState(false);
 
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [enableLlmScoring, setEnableLlmScoring] = useState(true);
-  const [enableEmbeddings, setEnableEmbeddings] = useState(true);
-  const [forceReextract, setForceReextract] = useState(false);
-
+  // Ad-hoc glossary inside options popup
   const [showGlossary, setShowGlossary] = useState(false);
   const [adhocGlossary, setAdhocGlossary] = useState<AdhocGlossaryEntry[]>([]);
+
+  // Collapsed Advanced section inside options popup
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [isBaseline, setIsBaseline] = useState(false);
+  const [enableEmbeddings, setEnableEmbeddings] = useState(true);
+  const [enableLlmScoring, setEnableLlmScoring] = useState(true);
+  const [forceReextract, setForceReextract] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const profiles = modelProfiles.length > 0 ? modelProfiles : FALLBACK_MODEL_PROFILES;
   const effectiveRoleId = roleId || roles[0]?.id || 'preset-pm';
-  const selectedRole = useMemo(
-    () => roles.find((r) => r.id === effectiveRoleId) ?? roles[0],
-    [roles, effectiveRoleId],
-  );
+
+  const nonDefaultCount = useMemo(() => {
+    let count = 0;
+    if (outputLanguage !== 'auto') count++;
+    if (enableDeepScan) count++;
+    if (!enableLlmVerification) count++;
+    if (strictVerification) count++;
+    if (isBaseline) count++;
+    if (!enableEmbeddings) count++;
+    if (!enableLlmScoring) count++;
+    if (forceReextract) count++;
+    const validTerms = adhocGlossary.filter((g) => g.term.trim() && g.expansion.trim()).length;
+    if (validTerms > 0) count++;
+    return count;
+  }, [
+    outputLanguage,
+    enableDeepScan,
+    enableLlmVerification,
+    strictVerification,
+    isBaseline,
+    enableEmbeddings,
+    enableLlmScoring,
+    forceReextract,
+    adhocGlossary,
+  ]);
 
   const handleFileSelect = (picked: File | null) => {
     if (!picked) return;
@@ -164,7 +184,6 @@ export function UploadPanel({
       { term: 'PgBouncer', expansion: 'Lekki connection pooler dla PostgreSQL' },
       { term: 'FinPay', expansion: 'Kluczowy klient enterprise (aneks Q4)' },
     ]);
-    setShowGlossary(true);
   };
 
   const canSubmit =
@@ -197,53 +216,48 @@ export function UploadPanel({
   };
 
   return (
-    <div className="max-w-5xl mx-auto py-8 px-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-7">
-        <div>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200/70 dark:border-indigo-800/70 px-3 py-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300 mb-2">
-            <Sparkles className="h-3.5 w-3.5" />
-            Pipeline Map-Reduce + Hybrydowy Scoring + Cytowania U-ID
-          </span>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Nowe streszczenie spotkania
-          </h2>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Wgraj transkrypcję (Teams, Zoom, tekst) i wybierz profil roli. Całe przetwarzanie
-            odbywa się lokalnie w Ollamie.
-          </p>
-        </div>
+    <div className={`max-w-3xl mx-auto py-12 px-6 ${sidebarCollapsed ? 'pl-16' : ''}`}>
+      {/* Minimalist Editorial Header */}
+      <div className="flex items-baseline justify-between gap-4 mb-6">
+        <h2 className="text-2xl font-semibold tracking-tight text-[var(--ink)]">
+          Nowe spotkanie
+        </h2>
         <button
           type="button"
           onClick={loadSampleTranscript}
-          className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer"
+          className="text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] underline underline-offset-4 decoration-[var(--border-strong)] hover:decoration-[var(--ink)] transition cursor-pointer"
         >
-          <FileText className="h-3.5 w-3.5" />
-          Wczytaj przykład PL/IT
+          Wczytaj przykład
         </button>
       </div>
 
+      {/* Discreet Offline Notice (only when Ollama unreachable) */}
       {!ollamaReachable && (
-        <div className="mb-6 flex items-start gap-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
-          <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
-          <div>
-            <p className="font-semibold">Lokalna Ollama nie odpowiada na porcie 11434</p>
-            <p className="text-xs opacity-90 mt-0.5">
-              Uruchom usługę Ollama (np. <code className="font-mono">ollama serve</code>), aby
-              generować streszczenia. Nadal możesz przeglądać historię, role i słowniczek.
-            </p>
+        <div className="mb-5 editorial-card border-l-2 border-l-amber-600 px-4 py-3 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5 text-xs text-[var(--ink)] min-w-0">
+            <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span className="truncate">
+              Lokalna usługa Ollama nie odpowiada na porcie <span className="font-mono">11434</span>.
+            </span>
           </div>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="btn-editorial-secondary px-2.5 py-1 text-xs font-medium shrink-0 cursor-pointer"
+          >
+            Ustawienia
+          </button>
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Transcript Source & Ad-hoc Glossary */}
-        <div className="lg:col-span-7 space-y-5">
-          {/* Title */}
-          <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs">
+      {/* Single Opaque Matte Composer Panel */}
+      <form onSubmit={handleSubmit} className="editorial-card">
+        <div className="p-6 space-y-5">
+          {/* Meeting Title */}
+          <div>
             <label
               htmlFor="meeting-title"
-              className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2"
+              className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1.5"
             >
               Tytuł spotkania
             </label>
@@ -252,419 +266,394 @@ export function UploadPanel({
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="np. Weekly Product Sync — Wdrożenie Q3"
-              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white dark:focus:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 transition"
+              placeholder="np. Weekly Product Sync — Wydanie Q3"
+              className="editorial-input w-full px-3 py-2 text-sm"
             />
-
-            {/* Source Tabs */}
-            <div className="mt-5">
-              <div className="flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 p-1 w-fit">
-                <button
-                  type="button"
-                  onClick={() => setInputMode('file')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                    inputMode === 'file'
-                      ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  <FileUp className="h-3.5 w-3.5" />
-                  Wgraj plik (.txt, .vtt, .srt, .docx)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setInputMode('paste')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                    inputMode === 'paste'
-                      ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  <FileText className="h-3.5 w-3.5" />
-                  Wklej tekst
-                </button>
-              </div>
-
-              {inputMode === 'file' ? (
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setDragActive(true);
-                  }}
-                  onDragLeave={() => setDragActive(false)}
-                  onDrop={handleDrop}
-                  onClick={() => fileInputRef.current?.click()}
-                  className={`mt-3 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition cursor-pointer ${
-                    dragActive
-                      ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30'
-                      : file
-                        ? 'border-emerald-400 dark:border-emerald-700 bg-emerald-50/40 dark:bg-emerald-950/20'
-                        : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-950/40 hover:border-indigo-400 dark:hover:border-indigo-600'
-                  }`}
-                >
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".txt,.vtt,.srt,.docx"
-                    onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
-                    className="hidden"
-                  />
-                  <div
-                    className={`h-12 w-12 rounded-2xl flex items-center justify-center mb-3 ${
-                      file
-                        ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400'
-                        : 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400'
-                    }`}
-                  >
-                    <UploadCloud className="h-6 w-6" />
-                  </div>
-                  {file ? (
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                        {file.name}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {(file.size / 1024).toFixed(1)} KB · Kliknij lub upuść inny plik, aby
-                        zmienić
-                      </p>
-                    </div>
-                  ) : (
-                    <div>
-                      <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                        Przeciągnij plik transkrypcji lub kliknij, aby wybrać
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        Obsługiwane formaty: MS Teams / Zoom <span className="font-mono">.vtt</span>,{' '}
-                        <span className="font-mono">.srt</span>,{' '}
-                        <span className="font-mono">.docx</span> oraz{' '}
-                        <span className="font-mono">.txt</span>
-                      </p>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="mt-3">
-                  <textarea
-                    rows={10}
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                    placeholder={`[00:00:15] Anna: Zaczynamy przegląd sprintu...\n[00:00:42] Marek: Wdrożyliśmy nową wersję API...`}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 font-mono text-xs leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white dark:focus:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 transition resize-y"
-                  />
-                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                    <span>Rozpoznawane są znaczniki czasu i mówcy (np. „Imię: wypowiedź”).</span>
-                    <span>{text.trim().length} znaków</span>
-                  </div>
-                </div>
-              )}
-            </div>
           </div>
 
-          {/* Ad-hoc Glossary for this meeting */}
-          <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs">
-            <div className="flex items-center justify-between">
+          {/* Minimal Hairline Tabs */}
+          <div>
+            <div className="flex items-center gap-5 border-b border-[var(--border-subtle)] mb-4">
               <button
                 type="button"
-                onClick={() => setShowGlossary((v) => !v)}
-                className="flex items-center gap-2 text-left cursor-pointer"
+                onClick={() => setInputMode('file')}
+                className={`inline-flex items-center gap-1.5 pb-2.5 text-xs font-medium border-b-2 -mb-px transition cursor-pointer ${
+                  inputMode === 'file'
+                    ? 'border-[var(--accent)] text-[var(--ink)] font-semibold'
+                    : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
               >
-                <BookMarked className="h-4 w-4 text-indigo-500" />
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                    Słowniczek ad-hoc spotkania{' '}
-                    {adhocGlossary.length > 0 && (
-                      <span className="ml-1 rounded-full bg-indigo-100 dark:bg-indigo-950 px-2 py-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
-                        {adhocGlossary.length}
-                      </span>
-                    )}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Opcjonalne skróty, nazwy projektów lub klientów obowiązujące w tym spotkaniu
-                  </p>
-                </div>
+                <FileUp className="h-3.5 w-3.5" />
+                Wgraj plik
               </button>
               <button
                 type="button"
-                onClick={addGlossaryRow}
-                className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300 transition cursor-pointer"
+                onClick={() => setInputMode('paste')}
+                className={`inline-flex items-center gap-1.5 pb-2.5 text-xs font-medium border-b-2 -mb-px transition cursor-pointer ${
+                  inputMode === 'paste'
+                    ? 'border-[var(--accent)] text-[var(--ink)] font-semibold'
+                    : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
               >
-                <Plus className="h-3.5 w-3.5" />
-                Dodaj termin
+                <FileText className="h-3.5 w-3.5" />
+                Wklej tekst
               </button>
             </div>
 
-            {showGlossary && (
-              <div className="mt-4 space-y-2.5">
-                {adhocGlossary.length === 0 ? (
-                  <p className="text-xs text-slate-400 italic">
-                    Brak dodatkowych terminów — zostanie użyty globalny słowniczek z bazy.
-                  </p>
+            {inputMode === 'file' ? (
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={handleDrop}
+                onClick={() => fileInputRef.current?.click()}
+                className="flex flex-col items-center justify-center rounded-[2px] border border-dashed px-6 py-12 text-center transition cursor-pointer"
+                style={{
+                  borderColor: dragActive
+                    ? 'var(--accent)'
+                    : file
+                      ? 'var(--ink)'
+                      : 'var(--border-strong)',
+                  backgroundColor: dragActive
+                    ? 'rgba(var(--accent-rgb), 0.05)'
+                    : 'var(--surface-subtle)',
+                }}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".txt,.vtt,.srt,.docx"
+                  onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
+                  className="hidden"
+                />
+                <Upload className="h-5 w-5 text-[var(--ink-secondary)] mb-3" />
+                {file ? (
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-[var(--ink)]">{file.name}</p>
+                    <p className="text-xs text-[var(--ink-muted)]">
+                      {(file.size / 1024).toFixed(1)} KB · Kliknij lub upuść inny plik, aby zmienić
+                    </p>
+                  </div>
                 ) : (
-                  adhocGlossary.map((row, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                      <input
-                        type="text"
-                        value={row.term}
-                        onChange={(e) => updateGlossaryRow(idx, 'term', e.target.value)}
-                        placeholder="Skrót / nazwa"
-                        className="col-span-4 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
-                      />
-                      <input
-                        type="text"
-                        value={row.expansion}
-                        onChange={(e) => updateGlossaryRow(idx, 'expansion', e.target.value)}
-                        placeholder="Rozwinięcie / kontekst"
-                        className="col-span-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => removeGlossaryRow(idx)}
-                        className="col-span-1 flex items-center justify-center rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 cursor-pointer"
-                        aria-label="Usuń termin"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium text-[var(--ink)]">
+                      Upuść plik transkrypcji lub kliknij, aby wybrać
+                    </p>
+                    <p className="font-mono text-[11px] text-[var(--ink-muted)]">
+                      .txt · .vtt · .srt · .docx
+                    </p>
+                  </div>
                 )}
+              </div>
+            ) : (
+              <div>
+                <textarea
+                  rows={10}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder={`[00:00:15] Anna: Zaczynamy przegląd sprintu...\n[00:00:42] Marek: Wdrożyliśmy nową wersję API...`}
+                  className="editorial-input w-full p-3.5 font-mono text-xs leading-relaxed resize-y"
+                />
+                <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+                  <span>Obsługiwane znaczniki czasu i mówcy</span>
+                  <span className="font-mono">{text.trim().length} znaków</span>
+                </div>
               </div>
             )}
           </div>
         </div>
 
-        {/* Right Column: Role, Model, Language, Toggles */}
-        <div className="lg:col-span-5 space-y-5">
-          <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-5">
-            {/* Role Profile Selector */}
-            <div>
-              <label
-                htmlFor="role-select"
-                className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2"
-              >
-                <Users className="h-3.5 w-3.5 text-indigo-500" />
-                Profil roli odbiorcy
-              </label>
-              <select
-                id="role-select"
-                value={effectiveRoleId}
-                onChange={(e) => setRoleId(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 py-2.5 text-sm font-medium text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
-              >
-                {roles.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name} {r.is_preset ? '(Preset)' : '(Własna)'}
-                  </option>
-                ))}
-              </select>
-              {selectedRole && (
-                <div className="mt-2.5 flex flex-wrap gap-1">
-                  {selectedRole.focus_topics.slice(0, 5).map((topic) => (
-                    <span
-                      key={topic}
-                      className="rounded-md bg-indigo-50 dark:bg-indigo-950/50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
-                    >
-                      {topic}
-                    </span>
-                  ))}
-                  {selectedRole.focus_topics.length > 5 && (
-                    <span className="text-[11px] text-slate-400 self-center">
-                      +{selectedRole.focus_topics.length - 5}
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Model Profile Selector */}
-            <div>
-              <label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                <Cpu className="h-3.5 w-3.5 text-indigo-500" />
-                Profil modelu lokalnego
-              </label>
-              <div className="space-y-2">
-                {profiles.map((p) => {
-                  const selected = modelProfile === p.id;
-                  const isInstalled =
-                    installedModels.length === 0 ||
-                    installedModels.some(
-                      (m) => m === p.model_name || m.startsWith(`${p.model_name}:`),
-                    );
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setModelProfile(p.id)}
-                      className={`w-full text-left rounded-xl border p-3 transition cursor-pointer ${
-                        selected
-                          ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40 ring-1 ring-indigo-500/40'
-                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-900 dark:text-white">
-                          {p.label}
-                        </span>
-                        <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
-                          {p.vram_hint}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {p.model_name}
-                      </p>
-                      {!isInstalled && (
-                        <p className="mt-1 text-[10px] font-medium text-amber-600 dark:text-amber-400">
-                          Nie wykryto na liście zainstalowanych modeli Ollamy
-                        </p>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Output Language */}
-            <div>
-              <label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                <Globe className="h-3.5 w-3.5 text-indigo-500" />
-                Język wynikowych minutes
-              </label>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'auto', label: 'Auto' },
-                    { id: 'pl', label: 'Polski (PL)' },
-                    { id: 'en', label: 'English (EN)' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setOutputLanguage(opt.id)}
-                    className={`rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
-                      outputLanguage === opt.id
-                        ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Pipeline Toggles */}
-            <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <ToggleRow
-                icon={SearchCode}
-                title="Role Deep Scan"
-                description="Celowany skan top-K chunków pod kątem niszowych wątków dla roli"
-                checked={enableDeepScan}
-                disabled={isBaseline}
-                onChange={setEnableDeepScan}
-              />
-              <ToggleRow
-                icon={ShieldCheck}
-                title="Weryfikacja LLM (Faithfulness)"
-                description="Sprawdza wierność każdego punktu względem cytowanych wypowiedzi"
-                checked={enableLlmVerification}
-                disabled={isBaseline}
-                onChange={(v) => {
-                  setEnableLlmVerification(v);
-                  if (!v) setStrictVerification(false);
-                }}
-              />
-              <ToggleRow
-                icon={ShieldAlert}
-                title="Tryb ścisły (usuń niepotwierdzone)"
-                description="Automatycznie usuwa punkty oznaczone jako unsupported"
-                checked={strictVerification}
-                disabled={isBaseline || !enableLlmVerification}
-                onChange={setStrictVerification}
-              />
-              <ToggleRow
-                icon={Zap}
-                title="Tryb Baseline (1 prompt)"
-                description="Pojedynczy prompt bez Map-Reduce — do porównań jakościowych"
-                checked={isBaseline}
-                onChange={setIsBaseline}
-              />
-            </div>
-
-            {/* Advanced Collapsible */}
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() => setShowAdvanced((v) => !v)}
-                className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
-              >
-                <Layers className="h-3.5 w-3.5" />
-                Parametry zaawansowane (ablacje / cache)
-                {showAdvanced ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                )}
-              </button>
-              {showAdvanced && (
-                <div className="mt-3 space-y-2 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 p-3 text-xs">
-                  <label className="flex items-center justify-between gap-2 cursor-pointer">
-                    <span className="text-slate-700 dark:text-slate-300">
-                      Embeddingi semantyczne (bge-m3)
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={enableEmbeddings}
-                      disabled={isBaseline}
-                      onChange={(e) => setEnableEmbeddings(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                  </label>
-                  <label className="flex items-center justify-between gap-2 cursor-pointer">
-                    <span className="text-slate-700 dark:text-slate-300">
-                      Scoring LLM względem roli
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={enableLlmScoring}
-                      disabled={isBaseline}
-                      onChange={(e) => setEnableLlmScoring(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                  </label>
-                  <label className="flex items-center justify-between gap-2 cursor-pointer">
-                    <span className="text-slate-700 dark:text-slate-300">
-                      Wymuś ponowną ekstrakcję (pomiń cache)
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={forceReextract}
-                      disabled={isBaseline}
-                      onChange={(e) => setForceReextract(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                  </label>
-                </div>
-              )}
-            </div>
-
-            {/* Submit Button */}
-            <button
-              type="submit"
-              disabled={!canSubmit}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 px-4 py-3 text-sm font-bold text-white shadow-md shadow-indigo-600/20 transition cursor-pointer disabled:cursor-not-allowed"
+        {/* Unified Bottom Control Bar */}
+        <div className="px-6 py-3.5 border-t border-[var(--border-strong)] bg-[var(--surface-subtle)] flex items-center justify-between gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap flex-1 min-w-0">
+            {/* Role Select — ONLY role names */}
+            <select
+              id="role-select"
+              aria-label="Rola"
+              value={effectiveRoleId}
+              onChange={(e) => setRoleId(e.target.value)}
+              className="editorial-input px-2.5 py-1.5 text-xs font-medium max-w-[200px] truncate cursor-pointer"
             >
-              <Sparkles className="h-4 w-4" />
-              {submitting ? 'Przesyłanie i uruchamianie...' : 'Generuj spersonalizowane minutes'}
+              {roles.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+
+            {/* Model Select — ONLY clean short human labels */}
+            <select
+              id="model-select"
+              aria-label="Model"
+              value={modelProfile}
+              onChange={(e) => setModelProfile(e.target.value)}
+              className="editorial-input px-2.5 py-1.5 text-xs font-medium max-w-[200px] truncate cursor-pointer"
+            >
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {getShortModelLabel(p)}
+                </option>
+              ))}
+            </select>
+
+            {/* Options Popup Trigger */}
+            <button
+              type="button"
+              onClick={() => setOptionsOpen(true)}
+              className="btn-editorial-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+              <span>Opcje</span>
+              {nonDefaultCount > 0 && (
+                <span
+                  className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-[2px] font-mono text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: 'rgba(var(--accent-rgb), 0.14)',
+                    color: 'var(--accent)',
+                  }}
+                >
+                  {nonDefaultCount}
+                </span>
+              )}
             </button>
           </div>
+
+          {/* Neutral Editorial Ink Primary CTA */}
+          <button
+            type="submit"
+            disabled={!canSubmit}
+            className="btn-editorial-primary inline-flex items-center justify-center px-5 py-1.5 text-xs font-semibold tracking-wide cursor-pointer shrink-0"
+          >
+            {submitting ? 'Przesyłanie...' : 'Generuj'}
+          </button>
         </div>
       </form>
+
+      {/* Crisp Sharp-Edged Options Popup Modal */}
+      {optionsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Opcje generowania"
+          onClick={() => setOptionsOpen(false)}
+        >
+          <div
+            className="editorial-card w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="px-5 py-3.5 border-b border-[var(--border-strong)] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[var(--ink)]">Opcje generowania</h3>
+              <button
+                type="button"
+                onClick={() => setOptionsOpen(false)}
+                aria-label="Zamknij opcje"
+                className="p-1 text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 overflow-y-auto space-y-6">
+              {/* 1. Output Language */}
+              <div>
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-2">
+                  Język wynikowy
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'pl', label: 'Polski' },
+                      { id: 'en', label: 'English' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setOutputLanguage(opt.id)}
+                      className={`rounded-[2px] border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                        outputLanguage === opt.id
+                          ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)] border-[var(--cta-bg)]'
+                          : 'bg-[var(--surface)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 2. Analysis Mode */}
+              <div className="space-y-2.5 pt-4 border-t border-[var(--border-subtle)]">
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)]">
+                  Tryb analizy
+                </p>
+                <OptionCheckbox
+                  title="Głębokie wyszukiwanie pod rolę"
+                  description="Dodatkowe przeszukanie fragmentów pod kątem wątków kluczowych dla wybranej roli."
+                  checked={enableDeepScan}
+                  disabled={isBaseline}
+                  onChange={setEnableDeepScan}
+                />
+                <OptionCheckbox
+                  title="Weryfikacja faktów"
+                  description="Sprawdza zgodność każdego punktu z cytowanymi wypowiedziami."
+                  checked={enableLlmVerification}
+                  disabled={isBaseline}
+                  onChange={(v) => {
+                    setEnableLlmVerification(v);
+                    if (!v) setStrictVerification(false);
+                  }}
+                />
+                <OptionCheckbox
+                  title="Odrzucaj niepotwierdzone punkty"
+                  description="Automatycznie usuwa punkty bez pokrycia w transkrypcji."
+                  checked={strictVerification}
+                  disabled={isBaseline || !enableLlmVerification}
+                  onChange={setStrictVerification}
+                />
+              </div>
+
+              {/* 3. Ad-hoc Meeting Glossary (collapsible) */}
+              <div className="pt-4 border-t border-[var(--border-subtle)]">
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => setShowGlossary((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)] cursor-pointer"
+                  >
+                    <span>Słowniczek spotkania</span>
+                    {adhocGlossary.length > 0 && (
+                      <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                        ({adhocGlossary.length})
+                      </span>
+                    )}
+                    {showGlossary ? (
+                      <ChevronUp className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={addGlossaryRow}
+                    className="btn-editorial-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium cursor-pointer"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Dodaj termin
+                  </button>
+                </div>
+
+                {showGlossary && (
+                  <div className="mt-3 space-y-2">
+                    {adhocGlossary.length === 0 ? (
+                      <p className="text-xs text-[var(--ink-muted)]">
+                        Brak terminów spotkania — używany będzie słowniczek globalny.
+                      </p>
+                    ) : (
+                      adhocGlossary.map((row, idx) => (
+                        <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                          <input
+                            type="text"
+                            value={row.term}
+                            onChange={(e) => updateGlossaryRow(idx, 'term', e.target.value)}
+                            placeholder="Termin"
+                            className="editorial-input col-span-4 px-2 py-1 text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={row.expansion}
+                            onChange={(e) => updateGlossaryRow(idx, 'expansion', e.target.value)}
+                            placeholder="Znaczenie / kontekst"
+                            className="editorial-input col-span-7 px-2 py-1 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeGlossaryRow(idx)}
+                            aria-label="Usuń termin"
+                            className="col-span-1 flex items-center justify-center p-1 text-[var(--ink-muted)] hover:text-rose-600 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Collapsed Advanced Section */}
+              <div className="pt-4 border-t border-[var(--border-subtle)]">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-secondary)] hover:text-[var(--ink)] cursor-pointer"
+                >
+                  <span>Zaawansowane</span>
+                  {showAdvanced ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+
+                {showAdvanced && (
+                  <div className="mt-3 space-y-2.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+                    <OptionCheckbox
+                      title="Tryb Baseline (1 prompt)"
+                      description="Pojedyncze zapytanie bez podziału na etapy — do porównań."
+                      checked={isBaseline}
+                      onChange={setIsBaseline}
+                    />
+                    <OptionCheckbox
+                      title="Embeddingi semantyczne"
+                      description="Dopasowanie semantyczne fragmentów do profilu roli."
+                      checked={enableEmbeddings}
+                      disabled={isBaseline}
+                      onChange={setEnableEmbeddings}
+                    />
+                    <OptionCheckbox
+                      title="Scoring LLM"
+                      description="Ocena istotności faktów względem roli za pomocą modelu."
+                      checked={enableLlmScoring}
+                      disabled={isBaseline}
+                      onChange={setEnableLlmScoring}
+                    />
+                    <OptionCheckbox
+                      title="Pomiń cache ekstrakcji"
+                      description="Wymusza ponowne przetworzenie całej transkrypcji."
+                      checked={forceReextract}
+                      disabled={isBaseline}
+                      onChange={setForceReextract}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-5 py-3 border-t border-[var(--border-strong)] bg-[var(--surface-subtle)] flex justify-end">
+              <button
+                type="button"
+                onClick={() => setOptionsOpen(false)}
+                className="btn-editorial-primary px-4 py-1.5 text-xs font-semibold cursor-pointer"
+              >
+                Gotowe
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-interface ToggleRowProps {
-  icon: typeof ShieldCheck;
+interface OptionCheckboxProps {
   title: string;
   description: string;
   checked: boolean;
@@ -672,45 +661,31 @@ interface ToggleRowProps {
   onChange: (value: boolean) => void;
 }
 
-function ToggleRow({
-  icon: Icon,
+function OptionCheckbox({
   title,
   description,
   checked,
   disabled,
   onChange,
-}: ToggleRowProps) {
+}: OptionCheckboxProps) {
   return (
     <label
-      className={`flex items-start justify-between gap-3 rounded-xl p-2 transition ${
-        disabled ? 'opacity-45 cursor-not-allowed' : 'hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer'
+      className={`flex items-start gap-2.5 ${
+        disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
       }`}
     >
-      <div className="flex items-start gap-2.5 min-w-0">
-        <Icon className="h-4 w-4 text-indigo-500 shrink-0 mt-0.5" />
-        <div>
-          <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">{title}</p>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-            {description}
-          </p>
-        </div>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
+      <input
+        type="checkbox"
+        checked={checked}
         disabled={disabled}
-        onClick={() => !disabled && onChange(!checked)}
-        className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
-          checked ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'
-        }`}
-      >
-        <span
-          className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition ${
-            checked ? 'translate-x-4' : 'translate-x-0'
-          }`}
-        />
-      </button>
+        onChange={(e) => !disabled && onChange(e.target.checked)}
+        className="mt-0.5 h-3.5 w-3.5 rounded-[1px] cursor-pointer"
+        style={{ accentColor: 'var(--accent)' }}
+      />
+      <div className="min-w-0">
+        <p className="text-xs font-medium text-[var(--ink)]">{title}</p>
+        <p className="text-[11px] text-[var(--ink-muted)] leading-snug">{description}</p>
+      </div>
     </label>
   );
 }

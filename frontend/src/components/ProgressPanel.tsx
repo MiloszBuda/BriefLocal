@@ -1,14 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  AlertCircle,
-  Check,
-  Clock,
-  Cpu,
-  Loader2,
-  RotateCcw,
-  Sparkles,
-  X,
-} from 'lucide-react';
+import { AlertCircle, Check, Clock, Loader2, RotateCcw, X } from 'lucide-react';
 import type { ProgressEvent } from '../types/api';
 import { formatDuration } from '../utils/format';
 
@@ -19,13 +10,21 @@ interface StageDef {
 }
 
 const PIPELINE_STAGES: StageDef[] = [
-  { key: 'parsing', label: 'Parsing', aliases: ['parse', 'parsing', 'preprocess', 'init'] },
-  { key: 'chunking', label: 'Chunking', aliases: ['chunk', 'chunking'] },
-  { key: 'map', label: 'Map', aliases: ['map', 'extract', 'extraction', 'map_extract'] },
-  { key: 'reduce', label: 'Reduce', aliases: ['reduce', 'reduc', 'dedup', 'embed', 'embeddings', 'deep_scan'] },
-  { key: 'scoring', label: 'Scoring', aliases: ['score', 'scoring', 'select', 'selection'] },
+  { key: 'parsing', label: 'Analiza', aliases: ['parse', 'parsing', 'preprocess', 'init'] },
+  { key: 'chunking', label: 'Podział', aliases: ['chunk', 'chunking'] },
+  { key: 'map', label: 'Ekstrakcja', aliases: ['map', 'extract', 'extraction', 'map_extract'] },
+  {
+    key: 'reduce',
+    label: 'Redukcja',
+    aliases: ['reduce', 'reduc', 'dedup', 'embed', 'embeddings', 'deep_scan'],
+  },
+  { key: 'scoring', label: 'Ocena', aliases: ['score', 'scoring', 'select', 'selection'] },
   { key: 'synthesis', label: 'Synteza', aliases: ['synth', 'synthesis', 'synteza', 'baseline'] },
-  { key: 'verification', label: 'Weryfikacja', aliases: ['verify', 'verification', 'weryfikacja', 'done', 'completed'] },
+  {
+    key: 'verification',
+    label: 'Weryfikacja',
+    aliases: ['verify', 'verification', 'weryfikacja', 'done', 'completed'],
+  },
 ];
 
 function resolveStageIndex(stage: string): number {
@@ -43,6 +42,7 @@ interface ProgressPanelProps {
   event: ProgressEvent | null;
   startedAt: number;
   errorMessage?: string | null;
+  sidebarCollapsed?: boolean;
   onCancel: () => void;
   onRetry?: () => void;
 }
@@ -54,6 +54,7 @@ export function ProgressPanel({
   event,
   startedAt,
   errorMessage,
+  sidebarCollapsed,
   onCancel,
   onRetry,
 }: ProgressPanelProps) {
@@ -85,54 +86,43 @@ export function ProgressPanel({
   }, [event, isCompleted]);
 
   return (
-    <div className="max-w-3xl mx-auto py-12 px-6">
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
+    <div className={`max-w-3xl mx-auto py-12 px-6 ${sidebarCollapsed ? 'pl-16' : ''}`}>
+      <div className="editorial-card overflow-hidden">
         {/* Top Banner */}
-        <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-800 flex items-start justify-between gap-4">
+        <div className="px-6 py-4 border-b border-[var(--border-strong)] flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-              {isFailed ? (
-                <AlertCircle className="h-4 w-4 text-rose-500" />
-              ) : (
-                <Sparkles className="h-4 w-4 animate-pulse" />
-              )}
-              <span>
-                {isFailed
-                  ? 'Przetwarzanie zatrzymane z błędem'
-                  : isCompleted
-                    ? 'Zakończono generowanie'
-                    : 'Lokalny pipeline w toku (SSE)'}
-              </span>
-            </div>
-            <h2 className="mt-1 text-lg font-bold text-slate-900 dark:text-white truncate">
+            <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)]">
+              {isFailed
+                ? 'Przetwarzanie zatrzymane'
+                : isCompleted
+                  ? 'Zakończono'
+                  : 'Przetwarzanie w toku'}
+            </p>
+            <h2 className="mt-1 text-lg font-semibold text-[var(--ink)] truncate">
               {meetingTitle}
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap">
-              <span>
-                Rola: <strong className="text-slate-700 dark:text-slate-200">{roleName}</strong>
-              </span>
+            <p className="mt-0.5 text-xs text-[var(--ink-secondary)] flex items-center gap-2 flex-wrap">
+              <span>{roleName}</span>
               {modelLabel && (
                 <>
-                  <span>·</span>
-                  <span className="inline-flex items-center gap-1 font-mono">
-                    <Cpu className="h-3 w-3" />
-                    {modelLabel}
-                  </span>
+                  <span className="text-[var(--ink-muted)]">·</span>
+                  <span>{modelLabel}</span>
                 </>
               )}
             </p>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200">
-              <Clock className="h-3.5 w-3.5 text-indigo-500" />
+            <div className="inline-flex items-center gap-1.5 rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs font-mono text-[var(--ink)]">
+              <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
               {formatDuration(elapsedSec)}
             </div>
             <button
               type="button"
               onClick={onCancel}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition cursor-pointer"
+              className="btn-editorial-secondary p-1.5 cursor-pointer"
               title="Wróć"
+              aria-label="Wróć"
             >
               <X className="h-4 w-4" />
             </button>
@@ -150,34 +140,52 @@ export function ProgressPanel({
               return (
                 <div key={st.key} className="flex flex-col items-center text-center">
                   <div
-                    className={`h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold border-2 transition ${
+                    className="h-7 w-7 rounded-[2px] flex items-center justify-center font-mono text-[11px] font-semibold border transition"
+                    style={
                       done
-                        ? 'bg-emerald-500 border-emerald-500 text-white'
+                        ? {
+                            backgroundColor: 'var(--cta-bg)',
+                            borderColor: 'var(--cta-bg)',
+                            color: 'var(--cta-fg)',
+                          }
                         : failedHere
-                          ? 'bg-rose-500 border-rose-500 text-white'
+                          ? {
+                              backgroundColor: '#B91C1C',
+                              borderColor: '#B91C1C',
+                              color: '#FFFFFF',
+                            }
                           : active
-                            ? 'bg-indigo-600 border-indigo-200 dark:border-indigo-900 text-white shadow-sm shadow-indigo-500/40'
-                            : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-400'
-                    }`}
+                            ? {
+                                backgroundColor: 'var(--accent)',
+                                borderColor: 'var(--accent)',
+                                color: 'var(--accent-fg)',
+                              }
+                            : {
+                                backgroundColor: 'var(--surface-subtle)',
+                                borderColor: 'var(--border-strong)',
+                                color: 'var(--ink-muted)',
+                              }
+                    }
                   >
                     {done ? (
-                      <Check className="h-4 w-4" />
+                      <Check className="h-3.5 w-3.5" />
                     ) : active ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       idx + 1
                     )}
                   </div>
                   <span
-                    className={`mt-1.5 text-[11px] font-semibold leading-tight ${
-                      active
-                        ? 'text-indigo-600 dark:text-indigo-400'
+                    className="mt-1.5 text-[10px] font-medium leading-tight"
+                    style={{
+                      color: active
+                        ? 'var(--accent)'
                         : done
-                          ? 'text-emerald-600 dark:text-emerald-400'
+                          ? 'var(--ink)'
                           : failedHere
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-slate-400 dark:text-slate-500'
-                    }`}
+                            ? '#B91C1C'
+                            : 'var(--ink-muted)',
+                    }}
                   >
                     {st.label}
                   </span>
@@ -186,53 +194,54 @@ export function ProgressPanel({
             })}
           </div>
 
-          {/* Progress Bar & Chunk Counter */}
+          {/* Progress Bar */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-700 dark:text-slate-200">
-                {event?.message || 'Inicjalizacja zadania w lokalnym backendzie...'}
+              <span className="text-[var(--ink)] font-medium">
+                {event?.message || 'Inicjalizacja zadania...'}
               </span>
-              <div className="flex items-center gap-2 font-mono font-semibold text-slate-600 dark:text-slate-300">
+              <div className="flex items-center gap-2 font-mono text-[11px] text-[var(--ink-secondary)]">
                 {event && event.total > 0 && (
-                  <span className="rounded-md bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 text-indigo-700 dark:text-indigo-300">
+                  <span>
                     {event.current}/{event.total}
                   </span>
                 )}
                 <span>{percent}%</span>
               </div>
             </div>
-            <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <div className="h-1.5 w-full rounded-[1px] bg-[var(--surface-subtle)] border border-[var(--border-subtle)] overflow-hidden">
               <div
-                className={`h-full rounded-full transition-all duration-300 ${
-                  isFailed
-                    ? 'bg-rose-500'
+                className="h-full transition-all duration-300"
+                style={{
+                  width: `${percent}%`,
+                  backgroundColor: isFailed
+                    ? '#B91C1C'
                     : isCompleted
-                      ? 'bg-emerald-500'
-                      : 'bg-gradient-to-r from-indigo-500 via-violet-500 to-indigo-600'
-                }`}
-                style={{ width: `${percent}%` }}
+                      ? 'var(--cta-bg)'
+                      : 'var(--accent)',
+                }}
               />
             </div>
           </div>
 
           {/* Error Box */}
           {isFailed && (
-            <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 p-4 space-y-3">
+            <div className="rounded-[2px] border border-rose-600/40 bg-rose-500/5 p-4 space-y-3">
               <div className="flex items-start gap-2.5 text-rose-700 dark:text-rose-300">
-                <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
-                <div className="text-sm">
-                  <p className="font-semibold">Wystąpił błąd podczas generowania minutes</p>
-                  <p className="mt-1 text-xs font-mono break-words">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div className="text-xs">
+                  <p className="font-semibold">Wystąpił błąd podczas generowania</p>
+                  <p className="mt-1 font-mono break-words text-[var(--ink-secondary)]">
                     {errorMessage || event?.error || 'Nieznany błąd po stronie serwera.'}
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex items-center gap-2">
                 {onRetry && (
                   <button
                     type="button"
                     onClick={onRetry}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white transition cursor-pointer"
+                    className="btn-editorial-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium cursor-pointer"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     Spróbuj ponownie
@@ -241,7 +250,7 @@ export function ProgressPanel({
                 <button
                   type="button"
                   onClick={onCancel}
-                  className="rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition cursor-pointer"
+                  className="btn-editorial-secondary px-3 py-1.5 text-xs font-medium cursor-pointer"
                 >
                   Wróć do formularza
                 </button>
@@ -250,9 +259,9 @@ export function ProgressPanel({
           )}
 
           {!isFailed && (
-            <p className="text-center text-xs text-slate-400 dark:text-slate-500">
-              Faza ekstrakcji bazowej jest zapisywana w lokalnym cache SQLite — przełączanie ról
-              na tym spotkaniu będzie błyskawiczne.
+            <p className="text-xs text-[var(--ink-muted)]">
+              Wyekstrahowane fakty są zapisywane lokalnie — przełączanie ról dla tego spotkania
+              będzie znacznie szybsze.
             </p>
           )}
         </div>

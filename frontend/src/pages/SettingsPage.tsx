@@ -1,0 +1,423 @@
+import { Check, Moon, RefreshCw, Server, Sun } from 'lucide-react';
+import {
+  DARK_PALETTES,
+  LIGHT_PALETTES,
+  type DarkPaletteId,
+  type LightPaletteId,
+  type PointGradientPalette,
+} from '../themes/palettes';
+import type { HealthResponse, ModelsConfigResponse } from '../types/api';
+import { getShortModelLabel } from '../utils/format';
+
+interface SettingsPageProps {
+  darkMode: boolean;
+  onSetDarkMode: (dark: boolean) => void;
+  lightPaletteId: LightPaletteId;
+  darkPaletteId: DarkPaletteId;
+  onSelectLightPalette: (id: LightPaletteId) => void;
+  onSelectDarkPalette: (id: DarkPaletteId) => void;
+  health: HealthResponse | null;
+  modelsConfig: ModelsConfigResponse | null;
+  healthLoading: boolean;
+  onRefreshHealth: () => void;
+  sidebarCollapsed: boolean;
+}
+
+export function SettingsPage({
+  darkMode,
+  onSetDarkMode,
+  lightPaletteId,
+  darkPaletteId,
+  onSelectLightPalette,
+  onSelectDarkPalette,
+  health,
+  modelsConfig,
+  healthLoading,
+  onRefreshHealth,
+  sidebarCollapsed,
+}: SettingsPageProps) {
+  const installedList = health?.installed_models ?? modelsConfig?.installed_models ?? [];
+  const installedSet = new Set(installedList);
+  const ollamaOnline = Boolean(health?.ollama_reachable);
+
+  return (
+    <div className="h-screen overflow-y-auto">
+      <div className={`max-w-4xl mx-auto py-9 px-6 space-y-8 ${sidebarCollapsed ? 'pl-16' : ''}`}>
+        {/* Page Header */}
+        <header className="border-b border-[var(--border-strong)] pb-4">
+          <p className="font-mono text-[11px] uppercase tracking-widest text-[var(--ink-muted)]">
+            Konfiguracja
+          </p>
+          <h2 className="mt-1 text-2xl font-semibold tracking-tight text-[var(--ink)]">
+            Ustawienia
+          </h2>
+        </header>
+
+        {/* Section 1: Wygląd */}
+        <section className="editorial-card p-6 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[var(--border-subtle)]">
+            <div>
+              <h3 className="text-sm font-semibold uppercase tracking-wider text-[var(--ink)]">
+                Wygląd i palety
+              </h3>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                Wybierz tryb kolorystyczny oraz ciągły gradient punktowy tła.
+              </p>
+            </div>
+
+            {/* Light / Dark segmented switcher */}
+            <div className="inline-flex rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] p-0.5 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => onSetDarkMode(false)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[1px] transition cursor-pointer ${
+                  !darkMode
+                    ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)]'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <Sun className="h-3.5 w-3.5" />
+                Jasny
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetDarkMode(true)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[1px] transition cursor-pointer ${
+                  darkMode
+                    ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)]'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <Moon className="h-3.5 w-3.5" />
+                Ciemny
+              </button>
+            </div>
+          </div>
+
+          {/* Light Palettes Grid */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h4 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                Palety jasne
+              </h4>
+              {!darkMode && (
+                <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                  Aktywny tryb
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {LIGHT_PALETTES.map((palette) => (
+                <PaletteCard
+                  key={palette.id}
+                  palette={palette}
+                  selected={lightPaletteId === palette.id}
+                  activeNow={!darkMode && lightPaletteId === palette.id}
+                  onSelect={() => onSelectLightPalette(palette.id as LightPaletteId)}
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* Dark Palettes Grid */}
+          <div className="space-y-3 pt-2 border-t border-[var(--border-subtle)]">
+            <div className="flex items-center justify-between">
+              <h4 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                Palety ciemne
+              </h4>
+              {darkMode && (
+                <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                  Aktywny tryb
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {DARK_PALETTES.map((palette) => (
+                <PaletteCard
+                  key={palette.id}
+                  palette={palette}
+                  selected={darkPaletteId === palette.id}
+                  activeNow={darkMode && darkPaletteId === palette.id}
+                  onSelect={() => onSelectDarkPalette(palette.id as DarkPaletteId)}
+                />
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Section 2: Środowisko lokalne (Ollama) */}
+        <section className="editorial-card p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
+            <div className="flex items-center gap-2.5">
+              <Server className="h-4 w-4 text-[var(--ink-secondary)]" />
+              <div>
+                <h3 className="text-sm font-semibold uppercase tracking-wider text-[var(--ink)]">
+                  Środowisko lokalne (Ollama)
+                </h3>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  Połączenie z lokalnym serwerem inferencji i dostępne modele.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onRefreshHealth}
+              disabled={healthLoading}
+              className="btn-editorial-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium self-start sm:self-auto cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${healthLoading ? 'animate-spin' : ''}`} />
+              Odśwież
+            </button>
+          </div>
+
+          {/* Connection Summary Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                Status połączenia
+              </p>
+              <p className="mt-1 text-sm font-semibold text-[var(--ink)]">
+                {ollamaOnline ? 'Połączono' : 'Niedostępna'}
+              </p>
+            </div>
+
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                Adres lokalny
+              </p>
+              <p className="mt-1 font-mono text-xs font-medium text-[var(--ink)]">
+                127.0.0.1:11434
+              </p>
+            </div>
+
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                Domyślny model LLM
+              </p>
+              <p className="mt-1 font-mono text-xs font-medium text-[var(--ink)] truncate">
+                {health?.default_model ?? '—'}
+              </p>
+            </div>
+
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                Model embeddingów
+              </p>
+              <p className="mt-1 font-mono text-xs font-medium text-[var(--ink)] truncate">
+                {health?.embedding_model ?? modelsConfig?.embedding_model ?? 'bge-m3'}
+              </p>
+            </div>
+          </div>
+
+          {/* Configured Profiles Table */}
+          {modelsConfig && modelsConfig.profiles.length > 0 && (
+            <div className="space-y-2">
+              <h4 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                Skonfigurowane profile
+              </h4>
+              <div className="overflow-x-auto border border-[var(--border-strong)] rounded-[2px]">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-strong)] bg-[var(--surface-subtle)] font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                      <th className="py-2.5 px-3">Profil</th>
+                      <th className="py-2.5 px-3">Identyfikator Ollama</th>
+                      <th className="py-2.5 px-3 text-right">Dostępność</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {modelsConfig.profiles.map((profile) => {
+                      const isPresent = Array.from(installedSet).some(
+                        (m) => m === profile.model_name || m.startsWith(`${profile.model_name}:`),
+                      );
+                      return (
+                        <tr key={profile.id} className="bg-[var(--surface)]">
+                          <td className="py-2.5 px-3 font-medium text-[var(--ink)] whitespace-nowrap">
+                            {getShortModelLabel(profile)}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--ink-secondary)] break-all">
+                            {profile.model_name}
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            <span
+                              className={`inline-block rounded-[2px] border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
+                                isPresent
+                                  ? 'border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--ink)]'
+                                  : 'border-amber-600/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                              }`}
+                            >
+                              {isPresent ? 'Zainstalowany' : 'Brak'}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Installed Models List */}
+          <div className="space-y-2">
+            <h4 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+              Zainstalowane modele w Ollamie ({installedList.length})
+            </h4>
+            {installedList.length === 0 ? (
+              <p className="rounded-[2px] border border-dashed border-[var(--border-strong)] px-3.5 py-3 text-xs text-[var(--ink-muted)]">
+                {ollamaOnline
+                  ? 'Brak wykrytych modeli lokalnych. Pobierz model poleceniem ollama pull.'
+                  : 'Nie wykryto uruchomionej usługi Ollama pod adresem 127.0.0.1:11434.'}
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {installedList.map((modelName) => (
+                  <span
+                    key={modelName}
+                    className="rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 font-mono text-[11px] text-[var(--ink)] break-all"
+                  >
+                    {modelName}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+interface PaletteCardProps {
+  palette: PointGradientPalette;
+  selected: boolean;
+  activeNow: boolean;
+  onSelect: () => void;
+}
+
+function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProps) {
+  const isLight = palette.mode === 'light';
+  const cardSurface = isLight ? '#FDFCFB' : '#161619';
+  const cardBorder = isLight ? 'rgba(26,26,29,0.22)' : 'rgba(255,255,255,0.18)';
+  const cardText = isLight ? '#151518' : '#F4F3F0';
+
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      className="group text-left rounded-[2px] border bg-[var(--surface)] overflow-hidden transition cursor-pointer focus:outline-none"
+      style={{
+        borderColor: activeNow
+          ? 'var(--accent)'
+          : selected
+            ? 'var(--ink)'
+            : 'var(--border-strong)',
+        boxShadow: activeNow ? '0 0 0 1px var(--accent)' : undefined,
+      }}
+    >
+      {/* Live miniature continuous point-gradient + matte card preview */}
+      <div
+        className="relative h-20 w-full overflow-hidden border-b border-[var(--border-subtle)]"
+        style={{
+          backgroundColor: palette.base,
+          backgroundImage: palette.gradient,
+        }}
+      >
+        <div className="absolute inset-0 flex">
+          {/* Left: crisp sidebar strip revealing full gradient */}
+          <div
+            className="w-[30%] h-full border-r p-2 flex flex-col justify-between"
+            style={{
+              backgroundColor: palette.sidebarScrim,
+              borderColor: cardBorder,
+            }}
+          >
+            <div className="space-y-1">
+              <div
+                className="h-1.5 w-3/4 rounded-[1px]"
+                style={{ backgroundColor: cardText, opacity: 0.85 }}
+              />
+              <div
+                className="h-1 w-1/2 rounded-[1px]"
+                style={{ backgroundColor: cardText, opacity: 0.35 }}
+              />
+            </div>
+            <div
+              className="h-1.5 w-2/3 rounded-[1px]"
+              style={{
+                backgroundColor: cardSurface,
+                borderLeft: `2px solid ${palette.accent}`,
+              }}
+            />
+          </div>
+
+          {/* Right: frosted blurred canvas veil + opaque matte card */}
+          <div
+            className="flex-1 h-full p-2.5 flex items-center justify-center"
+            style={{
+              backgroundColor: palette.canvasVeil,
+              backdropFilter: 'blur(8px) saturate(0.75)',
+            }}
+          >
+            <div
+              className="w-full h-full rounded-[2px] p-2 flex flex-col justify-between"
+              style={{
+                backgroundColor: cardSurface,
+                border: `1px solid ${cardBorder}`,
+              }}
+            >
+              <div className="space-y-1">
+                <div
+                  className="h-1.5 w-2/3 rounded-[1px]"
+                  style={{ backgroundColor: cardText, opacity: 0.78 }}
+                />
+                <div
+                  className="h-1 w-4/5 rounded-[1px]"
+                  style={{ backgroundColor: cardText, opacity: 0.28 }}
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <span
+                  className="inline-block h-2 w-5 rounded-[1px]"
+                  style={{ backgroundColor: palette.accent }}
+                />
+                <span
+                  className="inline-block h-2 w-7 rounded-[1px]"
+                  style={{ backgroundColor: cardText }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Active check corner badge */}
+        {selected && (
+          <span
+            className="absolute top-1.5 right-1.5 h-4 w-4 rounded-[2px] flex items-center justify-center"
+            style={{
+              backgroundColor: activeNow ? palette.accent : cardText,
+              color: activeNow ? (isLight ? '#FFFFFF' : '#151518') : cardSurface,
+            }}
+          >
+            <Check className="h-2.5 w-2.5" strokeWidth={3} />
+          </span>
+        )}
+      </div>
+
+      {/* Label & Swatch */}
+      <div className="p-2.5 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-[var(--ink)] truncate">{palette.name}</span>
+          <span
+            className="h-2.5 w-2.5 rounded-[1px] shrink-0 border border-black/15"
+            style={{ backgroundColor: palette.accent }}
+            title={`Akcent ${palette.accent}`}
+          />
+        </div>
+        <p className="text-[11px] text-[var(--ink-muted)] leading-snug line-clamp-1">
+          {palette.subtitle}
+        </p>
+      </div>
+    </button>
+  );
+}

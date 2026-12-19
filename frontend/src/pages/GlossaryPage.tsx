@@ -1,15 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import {
-  BookOpen,
-  Edit3,
-  Loader2,
-  Plus,
-  Save,
-  Search,
-  Tag,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { Edit3, Loader2, Plus, Save, Search, Trash2, X } from 'lucide-react';
 import { apiClient } from '../api/client';
 import type { GlossaryTerm, GlossaryTermPayload } from '../types/api';
 
@@ -40,9 +30,10 @@ const EMPTY_TERM: GlossaryTermPayload = {
 
 interface GlossaryPageProps {
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
+  sidebarCollapsed: boolean;
 }
 
-export function GlossaryPage({ onNotify }: GlossaryPageProps) {
+export function GlossaryPage({ onNotify, sidebarCollapsed }: GlossaryPageProps) {
   const [terms, setTerms] = useState<GlossaryTerm[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -121,7 +112,7 @@ export function GlossaryPage({ onNotify }: GlossaryPageProps) {
       } else {
         const created = await apiClient.createGlossaryTerm(payload);
         setTerms((prev) => [created, ...prev]);
-        onNotify('success', `Dodano termin „${created.term}” do słowniczka`);
+        onNotify('success', `Dodano termin „${created.term}”`);
       }
       resetForm();
     } catch (err) {
@@ -152,36 +143,28 @@ export function GlossaryPage({ onNotify }: GlossaryPageProps) {
 
   return (
     <div className="h-screen overflow-y-auto">
-      <div className="max-w-6xl mx-auto py-8 px-6 space-y-6">
-        <div>
-          <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400 text-xs font-semibold mb-1">
-            <BookOpen className="h-4 w-4" />
-            <span>Kontekst domenowy dla etapu Map</span>
-          </div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Słowniczek domenowy
-          </h2>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Zdefiniuj akronimy, nazwy systemów i projektów — model LLM używa ich automatycznie
-            podczas ekstrakcji faktów, aby ograniczyć halucynacje.
+      <div className={`max-w-6xl mx-auto py-9 px-6 space-y-6 ${sidebarCollapsed ? 'pl-16' : ''}`}>
+        <header className="border-b border-[var(--border-strong)] pb-4">
+          <p className="font-mono text-[11px] uppercase tracking-widest text-[var(--ink-muted)]">
+            Kontekst domenowy
           </p>
-        </div>
+          <h2 className="mt-1 text-2xl font-semibold tracking-tight text-[var(--ink)]">
+            Słowniczek
+          </h2>
+        </header>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Form */}
-          <form
-            onSubmit={handleSubmit}
-            className="lg:col-span-4 h-fit rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                {editingId ? 'Edytuj termin' : 'Dodaj nowy termin'}
+          <form onSubmit={handleSubmit} className="lg:col-span-4 h-fit editorial-card p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink)]">
+                {editingId ? 'Edytuj termin' : 'Nowy termin'}
               </h3>
               {editingId && (
                 <button
                   type="button"
                   onClick={resetForm}
-                  className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                   Anuluj
@@ -190,7 +173,7 @@ export function GlossaryPage({ onNotify }: GlossaryPageProps) {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+              <label className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1">
                 Termin / Skrót
               </label>
               <input
@@ -198,13 +181,13 @@ export function GlossaryPage({ onNotify }: GlossaryPageProps) {
                 required
                 value={form.term}
                 onChange={(e) => setForm({ ...form, term: e.target.value })}
-                placeholder="np. SLA, BLIK, FinPay, K8s"
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:bg-white dark:focus:bg-slate-950 focus:outline-none"
+                placeholder="np. SLA, BLIK, FinPay"
+                className="editorial-input w-full px-3 py-2 text-xs"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+              <label className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1">
                 Rozwinięcie / Znaczenie
               </label>
               <input
@@ -212,19 +195,19 @@ export function GlossaryPage({ onNotify }: GlossaryPageProps) {
                 required
                 value={form.expansion}
                 onChange={(e) => setForm({ ...form, expansion: e.target.value })}
-                placeholder="np. Service Level Agreement (gwarantowana dostępność)"
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:bg-white dark:focus:bg-slate-950 focus:outline-none"
+                placeholder="np. Service Level Agreement"
+                className="editorial-input w-full px-3 py-2 text-xs"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+              <label className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1">
                 Kategoria
               </label>
               <select
                 value={form.category}
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
+                className="editorial-input w-full px-3 py-2 text-xs cursor-pointer"
               >
                 {CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
@@ -235,101 +218,106 @@ export function GlossaryPage({ onNotify }: GlossaryPageProps) {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+              <label className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1">
                 Notatki (opcjonalnie)
               </label>
               <textarea
                 rows={3}
                 value={form.notes}
                 onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                placeholder="Dodatkowy kontekst dla modelu LLM..."
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:bg-white dark:focus:bg-slate-950 focus:outline-none resize-none"
+                placeholder="Dodatkowy kontekst..."
+                className="editorial-input w-full px-3 py-2 text-xs resize-none"
               />
             </div>
 
             <button
               type="submit"
               disabled={saving}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition cursor-pointer disabled:opacity-50"
+              className="btn-editorial-primary w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold cursor-pointer"
             >
-              {editingId ? <Save className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-              {saving ? 'Zapisywanie...' : editingId ? 'Zapisz zmiany' : 'Dodaj do słowniczka'}
+              {editingId ? <Save className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+              {saving ? 'Zapisywanie...' : editingId ? 'Zapisz' : 'Dodaj termin'}
             </button>
           </form>
 
-          {/* Table */}
+          {/* List */}
           <div className="lg:col-span-8 space-y-3">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--ink-muted)]" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Filtruj terminy, rozwinięcia lub kategorie..."
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-9 pr-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+                className="editorial-input w-full pl-9 pr-3 py-2 text-xs"
               />
             </div>
 
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+            <div className="editorial-card overflow-hidden">
               {loading ? (
-                <div className="flex flex-col items-center justify-center py-16 text-slate-400">
-                  <Loader2 className="h-6 w-6 animate-spin text-indigo-500 mb-2" />
+                <div className="flex flex-col items-center justify-center py-16 text-[var(--ink-muted)]">
+                  <Loader2 className="h-5 w-5 animate-spin mb-2" style={{ color: 'var(--accent)' }} />
                   <p className="text-xs">Ładowanie słowniczka...</p>
                 </div>
               ) : filtered.length === 0 ? (
-                <div className="py-16 px-6 text-center text-slate-400">
-                  <BookOpen className="h-8 w-8 mx-auto mb-2 opacity-40" />
-                  <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                <div className="py-16 px-6 text-center">
+                  <p className="text-sm font-medium text-[var(--ink)]">
                     {terms.length === 0
-                      ? 'Słowniczek jest jeszcze pusty'
+                      ? 'Słowniczek jest pusty'
                       : 'Brak pasujących terminów'}
                   </p>
-                  <p className="mt-1 text-xs">
-                    Dodaj skróty firmowe i techniczne po lewej stronie.
+                  <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                    Dodaj skróty firmowe i techniczne w formularzu obok.
                   </p>
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                <div className="divide-y divide-[var(--border-subtle)]">
                   {filtered.map((item) => (
                     <div
                       key={item.id}
-                      className={`p-4 flex items-start justify-between gap-4 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition ${
-                        editingId === item.id ? 'bg-indigo-50/50 dark:bg-indigo-950/30' : ''
-                      }`}
+                      className="p-4 flex items-start justify-between gap-4 hover:bg-[var(--surface-subtle)]/70 transition"
+                      style={
+                        editingId === item.id
+                          ? {
+                              borderLeftWidth: '3px',
+                              borderLeftColor: 'var(--accent)',
+                              backgroundColor: 'rgba(var(--accent-rgb), 0.05)',
+                            }
+                          : undefined
+                      }
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-sm font-bold text-indigo-700 dark:text-indigo-300">
+                          <span className="font-mono text-sm font-semibold text-[var(--ink)]">
                             {item.term}
                           </span>
-                          <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
-                            <Tag className="h-2.5 w-2.5" />
+                          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
                             {CATEGORY_LABELS[item.category] ?? item.category}
                           </span>
                         </div>
-                        <p className="text-sm text-slate-800 dark:text-slate-200">
-                          {item.expansion}
-                        </p>
+                        <p className="text-xs text-[var(--ink-secondary)]">{item.expansion}</p>
                         {item.notes && (
-                          <p className="text-xs text-slate-500 dark:text-slate-400">{item.notes}</p>
+                          <p className="text-[11px] text-[var(--ink-muted)]">{item.notes}</p>
                         )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => startEdit(item)}
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300 transition cursor-pointer"
+                          className="p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink)] transition cursor-pointer"
                           title="Edytuj termin"
+                          aria-label="Edytuj termin"
                         >
-                          <Edit3 className="h-4 w-4" />
+                          <Edit3 className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleDelete(item)}
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 transition cursor-pointer"
+                          className="p-1.5 text-[var(--ink-muted)] hover:text-rose-600 transition cursor-pointer"
                           title="Usuń termin"
+                          aria-label="Usuń termin"
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>

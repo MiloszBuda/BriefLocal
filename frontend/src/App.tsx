@@ -1,12 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from './api/client';
 import { Sidebar, type NavTab } from './components/Sidebar';
-import { StatusModal } from './components/StatusModal';
 import { ToastContainer, type ToastMessage } from './components/Toast';
 import { GlossaryPage } from './pages/GlossaryPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { RolesPage } from './pages/RolesPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { WorkspacePage } from './pages/WorkspacePage';
+import {
+  applyPaletteToRoot,
+  DEFAULT_DARK_PALETTE,
+  DEFAULT_LIGHT_PALETTE,
+  getDarkPalette,
+  getLightPalette,
+  STORAGE_KEYS,
+  type DarkPaletteId,
+  type LightPaletteId,
+} from './themes/palettes';
 import type {
   HealthResponse,
   MeetingDetail,
@@ -20,7 +30,14 @@ const FALLBACK_ROLES: RoleProfile[] = [
     id: 'preset-pm',
     name: 'Product Manager',
     is_preset: true,
-    focus_topics: ['roadmapa', 'priorytety', 'wymagania użytkownika', 'scope', 'terminy wydań', 'feedback klientów'],
+    focus_topics: [
+      'roadmapa',
+      'priorytety',
+      'wymagania użytkownika',
+      'scope',
+      'terminy wydań',
+      'feedback klientów',
+    ],
     deprioritize: ['niskopoziomowe szczegóły kodu/CI'],
     always_include: ['decision', 'action_item', 'risk'],
     detail_level: 'medium',
@@ -31,7 +48,15 @@ const FALLBACK_ROLES: RoleProfile[] = [
     id: 'preset-dev',
     name: 'Software Developer',
     is_preset: true,
-    focus_topics: ['architektura', 'API', 'dług techniczny', 'bugi', 'wymagania techniczne', 'środowiska/deployment', 'estymacje'],
+    focus_topics: [
+      'architektura',
+      'API',
+      'dług techniczny',
+      'bugi',
+      'wymagania techniczne',
+      'środowiska/deployment',
+      'estymacje',
+    ],
     deprioritize: ['szczegóły sprzedażowe i budżetowe'],
     always_include: ['decision', 'action_item', 'risk'],
     detail_level: 'high',
@@ -42,7 +67,14 @@ const FALLBACK_ROLES: RoleProfile[] = [
     id: 'preset-em',
     name: 'Engineering Manager',
     is_preset: true,
-    focus_topics: ['zasoby/staffing', 'ryzyka dostaw', 'zależności między zespołami', 'velocity', 'blokery', 'procesy i terminy'],
+    focus_topics: [
+      'zasoby/staffing',
+      'ryzyka dostaw',
+      'zależności między zespołami',
+      'velocity',
+      'blokery',
+      'procesy i terminy',
+    ],
     deprioritize: ['mikroszczegóły implementacyjne'],
     always_include: ['decision', 'action_item', 'risk'],
     detail_level: 'medium',
@@ -53,7 +85,15 @@ const FALLBACK_ROLES: RoleProfile[] = [
     id: 'preset-sales',
     name: 'Sprzedaż / Account Manager',
     is_preset: true,
-    focus_topics: ['wymagania klienta', 'budżet', 'terminy wdrożenia', 'obiekcje', 'konkurencja', 'upsell', 'ustalenia kontraktowe'],
+    focus_topics: [
+      'wymagania klienta',
+      'budżet',
+      'terminy wdrożenia',
+      'obiekcje',
+      'konkurencja',
+      'upsell',
+      'ustalenia kontraktowe',
+    ],
     deprioritize: ['wewnętrzny refactoring i dług techniczny'],
     always_include: ['decision', 'action_item'],
     detail_level: 'medium',
@@ -64,7 +104,13 @@ const FALLBACK_ROLES: RoleProfile[] = [
     id: 'preset-exec',
     name: 'Zarząd / Executive',
     is_preset: true,
-    focus_topics: ['cele strategiczne', 'budżet/ROI', 'kluczowe ryzyka biznesowe', 'główne kamienie milowe', 'decyzje wysokiego poziomu'],
+    focus_topics: [
+      'cele strategiczne',
+      'budżet/ROI',
+      'kluczowe ryzyka biznesowe',
+      'główne kamienie milowe',
+      'decyzje wysokiego poziomu',
+    ],
     deprioritize: ['szczegóły techniczne i operacyjne detale zadań'],
     always_include: ['decision', 'risk'],
     detail_level: 'low',
@@ -75,11 +121,39 @@ const FALLBACK_ROLES: RoleProfile[] = [
 
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('workspace');
+
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem('brieflocal-theme');
-      if (saved) return saved === 'dark';
+      const saved = localStorage.getItem(STORAGE_KEYS.theme);
+      if (saved === 'dark') return true;
+      if (saved === 'light') return false;
       return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+    } catch {
+      return false;
+    }
+  });
+
+  const [lightPaletteId, setLightPaletteId] = useState<LightPaletteId>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.lightPalette);
+      return getLightPalette(saved).id as LightPaletteId;
+    } catch {
+      return DEFAULT_LIGHT_PALETTE;
+    }
+  });
+
+  const [darkPaletteId, setDarkPaletteId] = useState<DarkPaletteId>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.darkPalette);
+      return getDarkPalette(saved).id as DarkPaletteId;
+    } catch {
+      return DEFAULT_DARK_PALETTE;
+    }
+  });
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.sidebarCollapsed) === 'true';
     } catch {
       return false;
     }
@@ -89,25 +163,33 @@ export function App() {
   const [healthLoading, setHealthLoading] = useState(false);
   const [modelsConfig, setModelsConfig] = useState<ModelsConfigResponse | null>(null);
   const [roles, setRoles] = useState<RoleProfile[]>(FALLBACK_ROLES);
-  const [statusModalOpen, setStatusModalOpen] = useState(false);
 
   const [activeMeeting, setActiveMeeting] = useState<MeetingDetail | null>(null);
   const [activeRun, setActiveRun] = useState<MinutesRunDetail | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
+  // Apply active point-gradient palette and persist preferences
   useEffect(() => {
-    const root = document.documentElement;
-    if (darkMode) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
+    const activePalette = darkMode
+      ? getDarkPalette(darkPaletteId)
+      : getLightPalette(lightPaletteId);
+    applyPaletteToRoot(activePalette);
     try {
-      localStorage.setItem('brieflocal-theme', darkMode ? 'dark' : 'light');
+      localStorage.setItem(STORAGE_KEYS.theme, darkMode ? 'dark' : 'light');
+      localStorage.setItem(STORAGE_KEYS.lightPalette, lightPaletteId);
+      localStorage.setItem(STORAGE_KEYS.darkPalette, darkPaletteId);
     } catch {
       // ignore storage errors
     }
-  }, [darkMode]);
+  }, [darkMode, lightPaletteId, darkPaletteId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.sidebarCollapsed, String(sidebarCollapsed));
+    } catch {
+      // ignore storage errors
+    }
+  }, [sidebarCollapsed]);
 
   const notify = useCallback(
     (type: ToastMessage['type'], title: string, description?: string) => {
@@ -181,8 +263,8 @@ export function App() {
         setActiveTab('workspace');
         notify(
           'info',
-          'Spotkanie nie ma jeszcze wygenerowanych minutes',
-          'Wgraj ponownie lub wygeneruj streszczenie dla wybranej roli.',
+          'Spotkanie nie ma jeszcze wygenerowanych notatek',
+          'Wybierz rolę, aby wygenerować streszczenie.',
         );
       }
     } catch (err) {
@@ -194,31 +276,44 @@ export function App() {
     }
   };
 
+  const handleSelectLightPalette = (id: LightPaletteId) => {
+    setLightPaletteId(id);
+    setDarkMode(false);
+  };
+
+  const handleSelectDarkPalette = (id: DarkPaletteId) => {
+    setDarkPaletteId(id);
+    setDarkMode(true);
+  };
+
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="relative min-h-screen flex text-[var(--ink)]">
+      {/* Shared viewport-anchored continuous point-gradient layer */}
+      <div className="point-gradient-backdrop" aria-hidden="true" />
+
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onNewMeeting={handleNewMeeting}
-        hasActiveMeeting={Boolean(activeMeeting && activeRun)}
+        hasActiveMeeting={Boolean(activeMeeting)}
         activeMeetingTitle={activeMeeting?.title}
-        health={health}
-        healthLoading={healthLoading}
-        onRefreshHealth={() => void refreshSystemStatus()}
-        onOpenStatusModal={() => setStatusModalOpen(true)}
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
       />
 
-      <main className="flex-1 min-w-0 overflow-hidden">
+      {/* Main workspace with blurred, desaturated veil over the exact same gradient */}
+      <main className="relative z-10 flex-1 min-w-0 h-screen overflow-hidden workspace-veil">
         {activeTab === 'workspace' && (
           <WorkspacePage
             roles={roles}
             modelProfiles={modelsConfig?.profiles ?? []}
-            installedModels={health?.installed_models ?? modelsConfig?.installed_models ?? []}
-            ollamaReachable={Boolean(health?.ollama_reachable)}
+            ollamaReachable={health === null ? true : Boolean(health.ollama_reachable)}
             activeMeeting={activeMeeting}
             activeRun={activeRun}
+            sidebarCollapsed={sidebarCollapsed}
+            onOpenSettings={() => setActiveTab('settings')}
             onUpdateActive={(meeting, run) => {
               setActiveMeeting(meeting);
               setActiveRun(run);
@@ -232,24 +327,39 @@ export function App() {
             onOpenMeeting={handleOpenMeeting}
             onNewMeeting={handleNewMeeting}
             onNotify={notify}
+            sidebarCollapsed={sidebarCollapsed}
           />
         )}
 
         {activeTab === 'roles' && (
-          <RolesPage roles={roles} onRolesChanged={setRoles} onNotify={notify} />
+          <RolesPage
+            roles={roles}
+            onRolesChanged={setRoles}
+            onNotify={notify}
+            sidebarCollapsed={sidebarCollapsed}
+          />
         )}
 
-        {activeTab === 'glossary' && <GlossaryPage onNotify={notify} />}
-      </main>
+        {activeTab === 'glossary' && (
+          <GlossaryPage onNotify={notify} sidebarCollapsed={sidebarCollapsed} />
+        )}
 
-      <StatusModal
-        open={statusModalOpen}
-        onClose={() => setStatusModalOpen(false)}
-        health={health}
-        modelsConfig={modelsConfig}
-        loading={healthLoading}
-        onRefresh={() => void refreshSystemStatus()}
-      />
+        {activeTab === 'settings' && (
+          <SettingsPage
+            darkMode={darkMode}
+            onSetDarkMode={setDarkMode}
+            lightPaletteId={lightPaletteId}
+            darkPaletteId={darkPaletteId}
+            onSelectLightPalette={handleSelectLightPalette}
+            onSelectDarkPalette={handleSelectDarkPalette}
+            health={health}
+            modelsConfig={modelsConfig}
+            healthLoading={healthLoading}
+            onRefreshHealth={() => void refreshSystemStatus()}
+            sidebarCollapsed={sidebarCollapsed}
+          />
+        )}
+      </main>
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>

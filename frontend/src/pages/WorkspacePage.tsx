@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { Sparkles } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { ProgressPanel } from '../components/ProgressPanel';
 import { SplitViewWorkspace } from '../components/SplitViewWorkspace';
@@ -14,14 +13,16 @@ import type {
   ProgressEvent,
   RoleProfile,
 } from '../types/api';
+import { getShortModelLabelById } from '../utils/format';
 
 interface WorkspacePageProps {
   roles: RoleProfile[];
   modelProfiles: ModelProfile[];
-  installedModels: string[];
   ollamaReachable: boolean;
   activeMeeting: MeetingDetail | null;
   activeRun: MinutesRunDetail | null;
+  sidebarCollapsed: boolean;
+  onOpenSettings: () => void;
   onUpdateActive: (meeting: MeetingDetail | null, run: MinutesRunDetail | null) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
@@ -29,10 +30,11 @@ interface WorkspacePageProps {
 export function WorkspacePage({
   roles,
   modelProfiles,
-  installedModels,
   ollamaReachable,
   activeMeeting,
   activeRun,
+  sidebarCollapsed,
+  onOpenSettings,
   onUpdateActive,
   onNotify,
 }: WorkspacePageProps) {
@@ -65,17 +67,20 @@ export function WorkspacePage({
     sseUnsubRef.current?.();
 
     const roleObj = roles.find((r) => r.id === genConfig.role_profile_id);
-    const modelObj = modelProfiles.find((m) => m.id === genConfig.model_profile);
+    const shortModel = getShortModelLabelById(
+      genConfig.model_profile || genConfig.model_name,
+      modelProfiles,
+    );
 
     setJobState({
       meeting,
       request: genConfig,
       roleName: roleObj?.name ?? genConfig.role_profile_id,
-      modelLabel: modelObj?.label ?? genConfig.model_name ?? genConfig.model_profile,
+      modelLabel: shortModel,
       startedAt: Date.now(),
       event: {
         stage: 'parsing',
-        message: 'Uruchamianie zadania w lokalnym backendzie...',
+        message: 'Uruchamianie zadania...',
         current: 0,
         total: 0,
         percent: 4,
@@ -102,7 +107,7 @@ export function WorkspacePage({
               onNotify(
                 'success',
                 'Wygenerowano streszczenie',
-                `Rola: ${runDetail.role_name} · Gotowe do przeglądu i eksportu.`,
+                `Rola: ${runDetail.role_name}`,
               );
             } catch (fetchErr) {
               setJobState((prev) =>
@@ -194,7 +199,7 @@ export function WorkspacePage({
     try {
       const updatedRun = await apiClient.saveEditedMinutes(activeRun.id, doc);
       onUpdateActive(activeMeeting, updatedRun);
-      onNotify('success', 'Zapisano zmiany w SQLite', 'Eksport będzie korzystał z edytowanej wersji.');
+      onNotify('success', 'Zapisano zmiany', 'Eksport uwzględni edytowaną wersję.');
     } catch (err) {
       onNotify(
         'error',
@@ -212,11 +217,11 @@ export function WorkspacePage({
     try {
       const resetRun = await apiClient.resetEditedMinutes(activeRun.id);
       onUpdateActive(activeMeeting, resetRun);
-      onNotify('info', 'Przywrócono wersję wygenerowaną przez AI');
+      onNotify('info', 'Przywrócono wersję oryginalną');
     } catch (err) {
       onNotify(
         'error',
-        'Nie udało się przywrócić wersji AI',
+        'Nie udało się przywrócić wersji oryginalnej',
         err instanceof Error ? err.message : undefined,
       );
     } finally {
@@ -235,6 +240,7 @@ export function WorkspacePage({
           event={jobState.event}
           startedAt={jobState.startedAt}
           errorMessage={jobState.error}
+          sidebarCollapsed={sidebarCollapsed}
           onCancel={() => {
             sseUnsubRef.current?.();
             setJobState(null);
@@ -252,7 +258,9 @@ export function WorkspacePage({
         meeting={activeMeeting}
         run={activeRun}
         roles={roles}
+        modelProfiles={modelProfiles}
         savingEdits={savingEdits}
+        sidebarCollapsed={sidebarCollapsed}
         onSaveEdits={handleSaveEdits}
         onResetEdits={handleResetEdits}
         onSelectExistingRun={handleSelectExistingRun}
@@ -265,30 +273,32 @@ export function WorkspacePage({
   // 2b. Uploaded Meeting without generated runs yet
   if (activeMeeting && !activeRun) {
     return (
-      <div className="h-screen grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800 overflow-hidden">
-        <div className="lg:col-span-6 flex items-center justify-center p-8 bg-white dark:bg-slate-900">
-          <div className="max-w-md w-full space-y-4 text-center">
-            <div className="h-12 w-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto">
-              <Sparkles className="h-6 w-6" />
-            </div>
+      <div className="h-screen grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-strong)] overflow-hidden">
+        <div
+          className={`lg:col-span-6 flex items-center justify-center p-8 bg-[var(--surface)] ${
+            sidebarCollapsed ? 'pl-16' : ''
+          }`}
+        >
+          <div className="max-w-md w-full space-y-5">
             <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              <p className="font-mono text-[10px] uppercase tracking-widest text-[var(--ink-muted)]">
+                Zapisana transkrypcja · {activeMeeting.utterances.length} wypowiedzi
+              </p>
+              <h2 className="mt-1 text-xl font-semibold text-[var(--ink)]">
                 {activeMeeting.title}
               </h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Transkrypcja została zapisana ({activeMeeting.utterances.length} wypowiedzi), ale
-                nie wygenerowano jeszcze żadnego widoku roli. Wybierz rolę, aby rozpocząć:
+              <p className="mt-1.5 text-xs text-[var(--ink-secondary)]">
+                Wybierz rolę, aby wygenerować streszczenie:
               </p>
             </div>
-            <div className="flex flex-wrap justify-center gap-2 pt-2">
+            <div className="flex flex-wrap gap-2">
               {roles.map((r) => (
                 <button
                   key={r.id}
                   type="button"
                   onClick={() => void handleGenerateForRole(r.id)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/50 hover:bg-indigo-600 hover:text-white px-3.5 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 transition cursor-pointer"
+                  className="btn-editorial-secondary px-3 py-1.5 text-xs font-medium cursor-pointer"
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
                   {r.name}
                 </button>
               ))}
@@ -296,9 +306,9 @@ export function WorkspacePage({
             <button
               type="button"
               onClick={() => onUpdateActive(null, null)}
-              className="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 underline cursor-pointer"
+              className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer"
             >
-              Wróć do wgrywania nowego spotkania
+              Wróć do nowego spotkania
             </button>
           </div>
         </div>
@@ -314,15 +324,16 @@ export function WorkspacePage({
     );
   }
 
-  // 3. New Meeting Upload & Generation Panel
+  // 3. New Meeting Composer
   return (
     <div className="h-screen overflow-y-auto">
       <UploadPanel
         roles={roles}
         modelProfiles={modelProfiles}
-        installedModels={installedModels}
         ollamaReachable={ollamaReachable}
         submitting={submitting}
+        sidebarCollapsed={sidebarCollapsed}
+        onOpenSettings={onOpenSettings}
         onSubmit={handleUploadAndGenerate}
       />
     </div>
