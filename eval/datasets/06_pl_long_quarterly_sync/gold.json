@@ -1,0 +1,217 @@
+{
+  "meeting_id": "06_pl_long_quarterly_sync",
+  "title": "Kwartalny sync międzywydziałowy Q2/Q3 — Produkt, Architektura, Ludzie, Sprzedaż i Finanse",
+  "language": "pl",
+  "transcript_file": "transcript.txt",
+  "glossary_terms": [
+    {
+      "term": "ARR",
+      "expansion": "Annual Recurring Revenue — roczny powtarzalny przychód z subskrypcji"
+    },
+    {
+      "term": "EBITDA",
+      "expansion": "Earnings Before Interest, Taxes, Depreciation, and Amortization — operacyjna marża rentowności wymagana przed due diligence (cel 18% w Q4)"
+    },
+    {
+      "term": "AWS Compute Savings Plans",
+      "expansion": "Roczne zobowiązanie rabatowe w AWS obniżające koszty klastrów EKS/RDS względem stawek on-demand (tu wariant No Upfront)"
+    },
+    {
+      "term": "ISO 27001",
+      "expansion": "Międzynarodowy standard zarządzania bezpieczeństwem informacji wymagany warunkowo w kontrakcie EuroLogis"
+    },
+    {
+      "term": "AVV",
+      "expansion": "Auftragsverarbeitungsvertrag — niemiecki odpowiednik umowy powierzenia przetwarzania danych (DPA)"
+    },
+    {
+      "term": "XRechnung",
+      "expansion": "Niemiecki ustrukturyzowany standard e-fakturowania XML (odłożony na Q4/Q1)"
+    },
+    {
+      "term": "SEPA Direct Debit",
+      "expansion": "Polecenie zapłaty w euro wymagane przez klientów z regionu DACH dla faktur powyżej 5 tys. EUR"
+    },
+    {
+      "term": "OOM",
+      "expansion": "Out of Memory — awaria procesu/klastra po wyczerpaniu pamięci operacyjnej RAM"
+    },
+    {
+      "term": "ETL",
+      "expansion": "Extract, Transform, Load — procesy przetwarzania danych w Airflow i ClickHouse utrzymywane przez zespół Analytics"
+    }
+  ],
+  "gold_decisions": [
+    {
+      "id": "D1",
+      "text": "Wycięcie eksportu do PowerPointa (PPTX) z zakresu Raportowania 2.0 (przeniesienie na Q4/przyszły rok) i skupienie się na stabilnych szablonach PDF i eksporcie Excel z wydaniem produkcyjnym 31 lipca (beta dla EuroLogis 20 lipca).",
+      "keywords": ["PowerPoint", "PPTX", "Raportowanie 2.0", "PDF", "Excel", "31 lipca"],
+      "speaker": "Joanna Krawczyk"
+    },
+    {
+      "id": "D2",
+      "text": "Redukcja kosztów AWS (z 94 tys. do ~72 tys. PLN/mies.) przez automatyczne wyłączanie środowisk preview o 20:00 oraz zakup rocznych AWS Compute Savings Plans w wariancie No Upfront (~22 tys. PLN oszczędności miesięcznie).",
+      "keywords": ["AWS", "preview", "20:00", "Compute Savings Plans", "No Upfront", "22 tysiące"],
+      "speaker": "Małgorzata Wierzbicka"
+    },
+    {
+      "id": "D3",
+      "text": "Przeprowadzenie migracji produkcyjnej bazy danych z PostgreSQL 14 na PostgreSQL 16 metodą blue-green deployment w sobotnią noc 22 sierpnia (okno 4–8 minut, próba generalna na stagingu 8 sierpnia).",
+      "keywords": ["PostgreSQL 16", "blue-green", "22 sierpnia", "8 sierpnia"],
+      "speaker": "Marek Sadowski"
+    },
+    {
+      "id": "D4",
+      "text": "Uproszczenie procesu rekrutacji inżynierskiej od 1 lipca: rezygnacja z 8-godzinnego zadania domowego na rzecz 75-minutowej sesji live architecture & debugging oraz SLA 48 godzin na feedback.",
+      "keywords": ["rekrutacja", "75-minutowej", "live", "48 godzin", "zadanie domowe"],
+      "speaker": "Joanna Krawczyk"
+    },
+    {
+      "id": "D5",
+      "text": "Wsparcie zespołu Analytics i reforma dyżurów on-call od lipca: przeniesienie Michała Kowalczyka z Core do Analytics na Q3, połączenie pierwszej linii dyżurów z limitem maks. 1 tydzień na 5 tygodni oraz wprowadzenie dodatku 800 PLN brutto/tydzień i dnia wolnego po intensywnym dyżurze nocnym.",
+      "keywords": ["Michał Kowalczyk", "Analytics", "on-call", "1 tydzień na 5 tygodni", "800 złotych"],
+      "speaker": "Joanna Krawczyk"
+    },
+    {
+      "id": "D6",
+      "text": "Wybór jednostki certyfikującej BSI za 48 tys. PLN netto dla audytu ISO 27001 (Etap 1: 24 sierpnia, Etap 2: 14–16 września, raport ~23 września) w celu dotrzymania nieprzekraczalnego terminu 30 września dla EuroLogis; Joanna jako sponsor, Karolina jako koordynatorka.",
+      "keywords": ["BSI", "48 tysięcy", "ISO 27001", "30 września", "EuroLogis"],
+      "speaker": "Joanna Krawczyk"
+    },
+    {
+      "id": "D7",
+      "text": "Zlecenie tłumaczenia niemieckiego AVV i regulaminu (9 tys. PLN) do 17 lipca oraz wdrożenie płatności SEPA Direct Debit w lipcu pod rynek DACH, przy jednoczesnym odłożeniu pełnego XRechnung na Q4/Q1.",
+      "keywords": ["DACH", "AVV", "SEPA Direct Debit", "XRechnung", "17 lipca"],
+      "speaker": "Joanna Krawczyk"
+    },
+    {
+      "id": "D8",
+      "text": "Wprowadzenie zasady akceptacji kierownika działu i finansów dla każdego nowego wydatku SaaS powyżej 2 tys. PLN miesięcznie oraz przeprowadzenie lipcowej czystki martwych licencji (~7 tys. PLN/mies. oszczędności), przy zachowaniu budżetu 65 tys. PLN na konferencję w Monachium.",
+      "keywords": ["SaaS", "2 tysiące", "7 tysięcy", "Monachium", "65 tysięcy"],
+      "speaker": "Małgorzata Wierzbicka"
+    }
+  ],
+  "gold_action_items": [
+    {
+      "id": "A1",
+      "owner": "Tomasz Zieliński",
+      "task": "Porozmawiać z Adamem Brzezińskim o planie wsparcia dla Analytics i założyć tickety P1 w zespole Core na wyciek pamięci Redisa (ioredis 5.4) oraz upgrade TLS 1.3 dla Przelewy24.",
+      "deadline": "dzisiaj po południu",
+      "keywords": ["Adam Brzeziński", "Redis", "TLS 1.3", "P1"]
+    },
+    {
+      "id": "A2",
+      "owner": "Patrycja Nowicka",
+      "task": "Zaktualizować kartę produktu Raportowania 2.0 (bez PPTX) i poinformować dwie agencje marketingowe, włączyć betę dla EuroLogis 20 lipca i wydać produkt 31 lipca, oraz zrobić przegląd licencji SaaS w produkcie do 17 lipca.",
+      "deadline": "31 lipca",
+      "keywords": ["Raportowanie 2.0", "EuroLogis", "20 lipca", "31 lipca", "SaaS"]
+    },
+    {
+      "id": "A3",
+      "owner": "Grzegorz Pawlak",
+      "task": "Potwierdzić z CISO EuroLogis harmonogram ISO 27001 z BSI do 30 września i betę Raportowania 2.0 na 20 lipca, aby domknąć kontrakt 620 tys. PLN/rok w pierwszej połowie lipca.",
+      "deadline": "2 lipca",
+      "keywords": ["CISO", "EuroLogis", "ISO 27001", "620 tysięcy", "2 lipca"]
+    },
+    {
+      "id": "A4",
+      "owner": "Tomasz Zieliński",
+      "task": "Opublikować z HR nową politykę on-call (dodatek 800 PLN brutto, limit 1 tydzień na 5 tygodni) do 3 lipca, przenieść Michała Kowalczyka do Analytics od 6 lipca, przeprowadzić alert-cleanup sprint Airflow oraz wdrożyć z HR nowy proces rekrutacji do 10 lipca.",
+      "deadline": "10 lipca",
+      "keywords": ["polityka on-call", "3 lipca", "Michał Kowalczyk", "Airflow", "rekrutacja"]
+    },
+    {
+      "id": "A5",
+      "owner": "Małgorzata Wierzbicka",
+      "task": "Podpisać umowę z BSI (48 tys. PLN) do 3 lipca, wysłać listę 4 kontraktorów do aneksów IP dzisiaj (podpisanie do 31 sierpnia), dostarczyć niemieckie AVV/regulamin do 17 lipca oraz zamknąć czystkę licencji SaaS do 24 lipca.",
+      "deadline": "31 sierpnia",
+      "keywords": ["BSI", "aneksy IP", "AVV", "SaaS", "31 sierpnia"]
+    },
+    {
+      "id": "A6",
+      "owner": "Marek Sadowski",
+      "task": "Wdrożyć automatyczne gaszenie środowisk preview o 20:00 i zdiagnozować wyciek pamięci Redisa do 10 lipca, uruchomić AWS Compute Savings Plans i plan migracji PostgreSQL 16 do 15 lipca, zautomatyzować rejestr dostępów/backupów pod ISO do 25 lipca oraz podbić Python/OpenSSL pod TLS 1.3 w billing-legacy-sync do 31 lipca.",
+      "deadline": "31 lipca",
+      "keywords": ["preview", "Redis", "Savings Plans", "PostgreSQL 16", "ISO 27001", "TLS 1.3"]
+    },
+    {
+      "id": "A7",
+      "owner": "Joanna Krawczyk",
+      "task": "Uruchomić cotygodniowy poniedziałkowy 15-minutowy standup ISO 27001 z Karoliną oraz dopilnować przeprowadzenia firmowego szkolenia security awareness.",
+      "deadline": "7 sierpnia",
+      "keywords": ["ISO 27001", "standup", "Karolina", "security awareness", "7 sierpnia"]
+    }
+  ],
+  "gold_risks": [
+    {
+      "id": "R1",
+      "text": "Ukryty wyciek pamięci w klastrze Redis sesji (+4% RAM tygodniowo po aktualizacji ioredis 5.4) grożący OOM i masowym wylogowaniem użytkowników w ciągu ~3 tygodni.",
+      "keywords": ["Redis", "ioredis 5.4", "4 procent", "OOM", "wyciek pamięci"]
+    },
+    {
+      "id": "R2",
+      "text": "Wyłączenie starszych szyfrów TLS 1.2 na webhooku Przelewy24 od 15 sierpnia zatrzyma automatyczne księgowanie wpłat w starym mikroserwisie billing-legacy-sync (Python 3.8).",
+      "keywords": ["Przelewy24", "TLS 1.2", "TLS 1.3", "15 sierpnia", "billing-legacy-sync"]
+    },
+    {
+      "id": "R3",
+      "text": "Krytyczne ryzyko wypalenia i odejścia głównego seniora Analytics (Adama Brzezińskiego — jedynej osoby znającej architekturę ClickHouse) przez nierówny on-call (78% nocnych alertów na 2 osobach, 70% fałszywych alarmów ETL).",
+      "keywords": ["Adam Brzeziński", "wypalenie", "ClickHouse", "78 procent", "on-call"]
+    },
+    {
+      "id": "R4",
+      "text": "Ryzyko utraty kontraktu EuroLogis (620 tys. PLN/rok, 1,86 mln PLN TCV) i wstrzymania rekomendacji DACH w razie niedostarczenia raportu certyfikacyjnego ISO 27001 do 30 września.",
+      "keywords": ["EuroLogis", "620 tysięcy", "ISO 27001", "30 września", "DACH"]
+    },
+    {
+      "id": "R5",
+      "text": "Skok kosztów AWS z 68 tys. do 94 tys. PLN/mies. (+38%) i 4 nieaktualne umowy B2B bez klauzuli IP zagrażają celowi marży EBITDA 18% oraz procesowi due diligence w Q4 przed rundą Series B / inwestorem strategicznym.",
+      "keywords": ["AWS", "94 tysiące", "EBITDA", "18 procent", "due diligence", "IP"]
+    },
+    {
+      "id": "R6",
+      "text": "Koniec standardowego wsparcia AWS RDS dla PostgreSQL 14 w listopadzie grożący drogim Extended Support w razie opóźnienia migracji blue-green na PostgreSQL 16 (22 sierpnia).",
+      "keywords": ["PostgreSQL 14", "PostgreSQL 16", "listopad", "Extended Support"]
+    }
+  ],
+  "role_gold": {
+    "preset-dev": {
+      "must_surface": [
+        "Ukryty wyciek pamięci w klastrze Redis sesji (+4% RAM tygodniowo po aktualizacji ioredis 5.4, prawdopodobnie otwarte uchwyty subskrypcji po reconnectach) — ryzyko OOM za 3 tygodnie, diagnoza do 10 lipca",
+        "Przelewy24 wyłączają starsze szyfry TLS 1.2 na webhooku 15 sierpnia — konieczny upgrade Pythona 3.8 i OpenSSL pod TLS 1.3 w mikroserwisie billing-legacy-sync do 31 lipca",
+        "Migracja bazy AWS RDS z PostgreSQL 14 na 16 metodą blue-green 22 sierpnia w nocy (próba na stagingu 8 sierpnia, plan rollbacku do 15 lipca) przed końcem wsparcia w listopadzie",
+        "Optymalizacja AWS: automatyczne wyłączanie środowisk preview o 20:00 i kasowanie starych gałęzi w Terraform/GitHub Actions do 10 lipca oraz roczne Compute Savings Plans",
+        "Wycięcie niestabilnego generatora PPTX (zużywającego >2 GB RAM/worker) z Raportowania 2.0 i skupienie się na PDF/Excel do 31 lipca"
+      ],
+      "low_priority": [
+        "Ankieta wyjazdu integracyjnego w Bieszczady lub na Mazury i klimatyzacja na czwartym piętrze",
+        "Budżet 65 tys. PLN na stoisko na konferencji logistycznej w Monachium i negocjacje niemieckiego AVV"
+      ]
+    },
+    "preset-em": {
+      "must_surface": [
+        "Krytyczne ryzyko odejścia i wypalenia Adama Brzezińskiego (jedynego seniora znającego ClickHouse i Raportowanie 2.0) spowodowane obsługą 78% nocnych alertów przez 2 osoby w Analytics (70% fałszywych alarmów ETL)",
+        "Plan naprawczy dla Analytics: przeniesienie Michała Kowalczyka z Core od 6 lipca, połączenie 1. linii dyżurów z limitem maks. 1 tydzień na 5 tygodni, dodatek 800 PLN brutto/tydzień + dzień wolny od 1 lipca oraz alert-cleanup sprint Airflow",
+        "Reforma wolnego procesu rekrutacji (spadek z 29 dni): zastąpienie 8-godzinnego zadania domowego 75-minutowym live architecture & debugging oraz SLA 48 godzin na feedback od 1 lipca",
+        "Koordynacja z zespołem przy podpisywaniu 4 zaległych aneksów IP w umowach B2B z 2022 roku przed końcem sierpnia oraz priorytetyzacja ticketów P1 (Redis, TLS 1.3)"
+      ],
+      "low_priority": [
+        "Szczegóły stawek faktur w euro, SEPA Direct Debit i niemieckiego standardu XRechnung",
+        "Ankieta wyjazdu integracyjnego w Bieszczady i problem z ekspresem do kawy"
+      ]
+    },
+    "preset-exec": {
+      "must_surface": [
+        "Wyniki Q2 i cele strategiczne: 4,8 mln PLN ARR (vs plan 5,1 mln — 300 tys. przesunięte na lipiec), cel Q3 5,6 mln PLN; warunek inwestorów przed due diligence w Q4 (Series B / inwestor strategiczny): poprawa marży EBITDA z 14% do >=18% przy wzroście ARR >45%",
+        "Red flag prawny pod due diligence: 4 starsze umowy B2B z 2022 r. bez zaktualizowanej klauzuli przeniesienia IP do narzędzi AI — konieczne aneksy do 31 sierpnia",
+        "Ochrona kluczowego kontraktu EuroLogis (620 tys. PLN/rok, 1,86 mln TCV) przez wybór BSI (48 tys. PLN) i uzyskanie raportu ISO 27001 przed nieprzekraczalnym terminem 30 września",
+        "Dyscyplina kosztowa pod marżę EBITDA: redukcja rachunku AWS z 94 tys. do ~72 tys. PLN/mies. (~22 tys. oszczędności = +1,6 pp EBITDA), czystka licencji SaaS (~7 tys./mies., próg akceptacji 2 tys. PLN) i utrzymanie budżetu 65 tys. PLN na konferencję w Monachium",
+        "Ekspansja DACH (3 leady PoC o wartości 410 tys. PLN ARR): finansowanie niemieckiego AVV (9 tys. PLN) i SEPA Direct Debit w lipcu"
+      ],
+      "low_priority": [
+        "Szczegóły techniczne wycieku uchwytów subskrypcji w bibliotece ioredis 5.4 i błędy polskich znaków w bibliotece PPTX",
+        "Żarty o klimatyzacji na czwartym piętrze, awarii ekspresu do kawy i ankiecie na wyjazd w Bieszczady"
+      ]
+    }
+  }
+}

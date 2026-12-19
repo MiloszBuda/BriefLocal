@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nite:root nite:id="ES2002a.abssumm" xmlns:nite="http://nite.sourceforge.net/">
+  <abstract>
+    <sentence nite:id="ES2002a.abs.1">The remote control design team reviewed target unit cost constraints and selected hardware components.</sentence>
+  </abstract>
+  <decisions>
+    <sentence nite:id="ES2002a.dec.1">The team decided to drop voice recognition and use an LCD display to stay under the twelve euro production cost target.</sentence>
+  </decisions>
+  <actions>
+    <sentence nite:id="ES2002a.act.1">Industrial Designer will prototype the rubber buttons layout before the next meeting.</sentence>
+    <sentence nite:id="ES2002a.act.2">Project Manager will verify the updated twelve euro bill of materials by Friday.</sentence>
+  </actions>
+  <problems>
+    <sentence nite:id="ES2002a.prob.1">The speech recognition chip adds four euros per unit and threatens the twelve euro production budget constraint.</sentence>
+  </problems>
+</nite:root>

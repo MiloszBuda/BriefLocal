@@ -1,0 +1,88 @@
+WEBVTT
+
+00:00:04.200 --> 00:00:26.800
+<v Anna Kowalska>Cześć wszystkim, zaczynamy planowanie Sprintu 24 dla modułu rozliczeń PayFlow. Mamy 45 minut, więc przejdźmy od razu do backlogu. Główny cel na ten sprint to domknięcie płatności cyklicznych dla klientów B2B przed premierą zaplanowaną na 18 maja.</v>
+
+00:00:27.500 --> 00:00:49.100
+<v Marek Zieliński>Zanim przejdziemy do estymacji, chcę od razu zgłosić kwestię dostępności zespołu. Krzysztof bierze urlop od 6 do 10 maja, czyli tracimy pięć dni roboczych na backendzie. Dodatkowo Paulina w QA wspiera jeszcze poprawki z poprzedniego release'u przez pierwsze dwa dni sprintu.</v>
+
+00:00:50.000 --> 00:01:08.400
+<v Anna Kowalska>Dzięki Marek, to bardzo ważne. Czyli realne capacity na Sprint 24 spada nam z 52 do około 38 story pointów. Musimy ostrożnie przyciąć zakres, żeby nie przenosić niedokończonych ticketów na kolejny sprint jak ostatnio.</v>
+
+00:01:09.200 --> 00:01:36.500
+<v Tomasz Nowak>Patrzę na epik z fakturami automatycznymi. Pierwszy duży temat to integracja z nowym Stripe Webhook v3. Obecna wersja v2 ma deprecation notice na koniec czerwca, a przy subskrypcjach B2B potrzebujemy zdarzeń invoice.payment_action_required. Estymuję samo podpięcie i testy kontraktowe na 8 story pointów.</v>
+
+00:01:37.300 --> 00:01:59.000
+<v Karolina Wiśniewska>Dorzucę do tego jedną rzecz z frontendu. Jeśli przechodzimy na Stripe Webhook v3, to formularz obsługi 3DS2 w panelu klienta musi odświeżać status przez WebSocket albo polling co 3 sekundy, inaczej użytkownik zobaczy wiszący spinner po autoryzacji w banku.</v>
+
+00:02:00.100 --> 00:02:23.700
+<v Anna Kowalska>Zgadza się, klienci w becie już zgłaszali ten problem ze spinnerem i to był nasz numer jeden w ankiecie NPS. Ustalmy więc oficjalnie: w Sprincie 24 migrujemy na Stripe Webhook v3 i wdrażamy odświeżanie statusu płatności 3DS2 przez polling co 3 sekundy, a WebSocket odkładamy na później jako optymalizację.</v>
+
+00:02:24.400 --> 00:02:41.200
+<v Tomasz Nowak>Super, polling jest dużo prostszy i bezpieczniejszy na teraz. To obniża złożoność o połowę — backend wystawi lekki endpoint GET /payments/{id}/status z cache w Redisie na 2 sekundy.</v>
+
+00:02:42.000 --> 00:03:06.800
+<v Anna Kowalska>Drugi temat z backlogu produktowego: tryb ciemny w panelu rozliczeń oraz eksport historii faktur do CSV dla księgowości. Dział sprzedaży mocno naciska na eksport CSV, bo trzy duże firmy z pilotażu pytają o import do Comarch ERP. Tryb ciemny zgłosiło tylko dwóch użytkowników.</v>
+
+00:03:07.600 --> 00:03:28.900
+<v Marek Zieliński>Przy naszych 38 punktach nie zmieścimy obu rzeczy. Jeśli weźmiemy tryb ciemny, to Karolina nie zdąży z widokiem błędów 3DS2 i eksportem CSV. Proponuję jednoznacznie przesunąć tryb ciemny do Sprintu 26 albo do backlogu na Q3.</v>
+
+00:03:29.500 --> 00:03:49.000
+<v Karolina Wiśniewska>Popieram. Eksport CSV z filtrami dat i NIP-u zrobię w 5 story pointów, a tryb ciemny wymaga przebudowy starych komponentów tabeli w CSS, co lekko zajmie 8 punktów i mnóstwo ręcznego klikania w QA.</v>
+
+00:03:50.200 --> 00:04:08.500
+<v Anna Kowalska>Dobra, decyzja zapadła: odkładamy tryb ciemny do backlogu na Q3, a w Sprincie 24 dowozimy eksport faktur do CSV zgodny z wymaganiami klientów pilotażowych. Zaktualizuję dziś roadmapę w Jirze i poinformuję dział wsparcia.</v>
+
+00:04:09.300 --> 00:04:38.100
+<v Tomasz Nowak>Przejdźmy do długu technicznego. Mamy w backlogu refaktoryzację serwisu naliczania podatku VAT, czyli modułu TaxEngine. Kod ma prawie 2000 linii w jednej klasie i zero testów dla stawek odwrotnego obciążenia w UE. Jeśli teraz dołożymy subskrypcje B2B bez rozbicia tego modułu, ryzyko błędów na fakturach rośnie dramatycznie.</v>
+
+00:04:39.000 --> 00:05:02.400
+<v Marek Zieliński>Ile to dokładnie zajmie, Tomku? Pamiętaj, że Krzysztofa nie ma w drugim tygodniu sprintu, a ja nie chcę, żebyśmy zostali z rozgrzebanym refaktorem na produkcji i zablokowanym wdrożeniem 18 maja.</v>
+
+00:05:03.200 --> 00:05:27.800
+<v Tomasz Nowak>Pełny refaktor TaxEngine to 13 punktów, czyli za dużo na jeden sprint. Ale możemy podzielić to bezpiecznie na dwa etapy: w Sprincie 24 wydzielimy kalkulator stawek UE i dopiszemy testy jednostkowe za 5 punktów, a resztę czyszczenia legacy zrobimy w Sprincie 25.</v>
+
+00:05:28.500 --> 00:05:49.000
+<v Anna Kowalska>To brzmi bardzo rozsądnie. Podzielmy refaktoryzację TaxEngine na dwa sprinty — w tym robimy wyłącznie część krytyczną dla faktur UE i testy, bez dotykania reszty. Zgoda?</v>
+
+00:05:49.800 --> 00:06:04.200
+<v Marek Zieliński>Zgoda. Dzięki temu utrzymamy przewidywalne velocity i nie przeładujemy QA. A propos QA — Paulina, jak wygląda Twoje obłożenie z testami regresji?</v>
+
+00:06:05.000 --> 00:06:34.600
+<v Paulina Kaczmarek>Szczerze mówiąc, widzę tu duże ryzyko wąskiego gardła. Jeśli wszystkie tickety z Stripe Webhook v3, CSV i TaxEngine trafią do testów dopiero w czwartek w drugim tygodniu, to nie zdążę zweryfikować pełnej regresji płatności przed zamrożeniem kodu w piątek 15 maja. Brakuje nam też środowiska stagingowego z nowym sandboxem Stripe.</v>
+
+00:06:35.500 --> 00:06:58.200
+<v Tomasz Nowak>Mogę postawić nowy klucz sandboxa Stripe na środowisku staging do jutra do końca dnia, czyli do 5 maja. Dodatkowo napiszę skrypt generujący testowe webhooki, żeby Paulina mogła zacząć testy API już w poniedziałek 11 maja, zanim jeszcze frontend będzie gotowy.</v>
+
+00:06:59.000 --> 00:07:20.400
+<v Marek Zieliński>Świetny pomysł. Wprowadźmy też zasadę na ten sprint: każdy ticket powyżej 3 punktów musi mieć przygotowany plan testów przed rozpoczęciem kodowania, a pierwsze PR-y z backendu oddajemy do QA najpóźniej w środę 13 maja w południe. Ja porozmawiam jutro z Dawidem z zespołu Platform, czy może oddelegować jednego testera automatycznego na 2 dni wsparcia.</v>
+
+00:07:21.300 --> 00:07:45.900
+<v Paulina Kaczmarek>Jeśli dostanę wsparcie w testach automatycznych dla eksportu CSV i staging ruszy jutro, to zamkniemy regresję na czas. Przygotuję też checklistę przypadków brzegowych dla stawek VAT UE do środy 6 maja, żeby Tomek mógł ją od razu pokryć testami jednostkowymi.</v>
+
+00:07:46.700 --> 00:08:11.000
+<v Karolina Wiśniewska>Mam jeszcze jedną techniczną uwagę do eksportu CSV. Jeśli firma ma ponad 10 tysięcy faktur w roku, generowanie pliku synchronicznie w jednym żądaniu HTTP przekroczy nasz 30-sekundowy timeout na Nginxie. Czy robimy twardy limit zakresu dat do 90 dni, czy kolejkowanie w tle?</v>
+
+00:08:11.800 --> 00:08:33.500
+<v Anna Kowalska>Na tym etapie klienci pilotażowi eksportują faktury raz w miesiącu do księgowości, więc limit 90 dni spokojnie wystarczy na MVP. Dopiszmy wyraźny komunikat w UI, że zakres eksportu to maksymalnie 90 dni, a eksport asynchroniczny dorzucimy w kolejnym kwartale, jeśli pojawią się zgłoszenia.</v>
+
+00:08:34.200 --> 00:08:52.700
+<v Tomasz Nowak>Super, zapisuję limit 90 dni w kontrakcie API dla endpointu eksportu. Karolina, podeślę Ci specyfikację OpenAPI dla obu nowych endpointów dzisiaj do 16:00, żebyś mogła od razu zamockować dane na froncie.</v>
+
+00:08:53.500 --> 00:09:16.800
+<v Karolina Wiśniewska>Ekstra, dzięki. W takim razie ja do czwartku 7 maja dowiozę makietę i działający komponent pollingu 3DS2 na środowisku dev, a potem od razu biorę eksport CSV. Przy okazji pamiętajcie, że nadal mamy niezamknięty błąd z dublowaniem maili po nieudanej płatności kartą — BUG-412.</v>
+
+00:09:17.600 --> 00:09:40.200
+<v Marek Zieliński>Dobrze, że o tym wspominasz. BUG-412 ma priorytet wysoki, bo klienci dzwonią na support, jak dostają cztery maile o odrzuconej karcie w minutę. To jest mały fix na 2 punkty — trzeba dodać klucz idempotencji w kolejce powiadomień. Kto to przejmie, zanim Krzysztof pójdzie na urlop?</v>
+
+00:09:41.000 --> 00:09:58.400
+<v Tomasz Nowak>Krzysztof jest jeszcze dzisiaj i jutro przed urlopem, więc przypiszmy mu BUG-412 jako jedyne zadanie do zrobienia przed wyjazdem — powinien to zamknąć do wtorku 5 maja, a ja zrobię mu code review jeszcze tego samego popołudnia.</v>
+
+00:09:59.200 --> 00:10:21.500
+<v Anna Kowalska>Idealnie. Podsumujmy szybko zakres Sprintu 24: bierzemy Stripe Webhook v3 z pollingiem 3DS2, eksport CSV z limitem 90 dni, etap pierwszy refaktoru TaxEngine dla stawek UE oraz poprawkę BUG-412. Łącznie wychodzi 35 story pointów, czyli mamy bezpieczny bufor 3 punktów pod nasze ograniczone capacity.</v>
+
+00:10:22.300 --> 00:10:44.000
+<v Marek Zieliński>Jeszcze tylko szybkie przypomnienie organizacyjne: w piątek 8 maja o 14:00 mamy demo wewnętrzne dla zespołu Customer Success, więc upewnijmy się, że na stagingu działa przynajmniej przepływ 3DS2. Jeśli nikt nie ma więcej pytań, zamykamy planowanie. Dzięki wszystkim!</v>
+
+00:10:44.800 --> 00:10:52.100
+<v Anna Kowalska>Dzięki bardzo, wrzucam zaktualizowany sprint w Jirze i widzimy się na jutrzejszym daily.</v>

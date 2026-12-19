@@ -1,0 +1,172 @@
+{
+  "meeting_id": "03_en_product_roadmap",
+  "title": "Q3 Product Roadmap Prioritization & Revenue Alignment",
+  "language": "en",
+  "transcript_file": "transcript.srt",
+  "glossary_terms": [
+    {
+      "term": "ARR",
+      "expansion": "Annual Recurring Revenue — annualized subscription revenue from customers"
+    },
+    {
+      "term": "NRR",
+      "expansion": "Net Revenue Retention — percentage of recurring revenue retained and expanded from existing customers"
+    },
+    {
+      "term": "SAML SSO",
+      "expansion": "Security Assertion Markup Language Single Sign-On — enterprise federated authentication protocol"
+    },
+    {
+      "term": "SCIM",
+      "expansion": "System for Cross-domain Identity Management — standard protocol for automated user provisioning"
+    },
+    {
+      "term": "OIN",
+      "expansion": "Okta Integration Network — Okta's official marketplace for reviewed identity integrations"
+    },
+    {
+      "term": "SOC 2",
+      "expansion": "System and Organization Controls 2 — enterprise security and compliance auditing standard"
+    },
+    {
+      "term": "BI",
+      "expansion": "Business Intelligence — self-service analytics and custom reporting dashboards"
+    }
+  ],
+  "gold_decisions": [
+    {
+      "id": "D1",
+      "text": "Cut the Custom BI Report Builder (9 squad-weeks) from Q3 to Q4 discovery and replace it with a lightweight 5-template Executive KPI Pack with scheduled weekly PDF and read-only BigQuery export (4 squad-weeks).",
+      "keywords": ["Custom BI Report Builder", "Q4", "KPI", "BigQuery", "PDF"],
+      "speaker": "Rachel Bennett"
+    },
+    {
+      "id": "D2",
+      "text": "Make Enterprise Compliance (SAML SSO, SCIM 2.0 provisioning, and automated audit log export) the P0 Q3 commitment (7 squad-weeks), shipping SSO/audit logs beta by August 14 and direct SCIM 2.0 by August 28.",
+      "keywords": ["SAML SSO", "SCIM 2.0", "audit log", "August 14", "August 28"],
+      "speaker": "Rachel Bennett"
+    },
+    {
+      "id": "D3",
+      "text": "Deliver a direct custom SCIM 2.0 endpoint by August 28 to bypass Okta Integration Network approval delays, with the official OIN marketplace listing treated as a September fast-follow.",
+      "keywords": ["SCIM 2.0", "Okta Integration Network", "OIN", "September"],
+      "speaker": "Rachel Bennett"
+    },
+    {
+      "id": "D4",
+      "text": "Allocate the remaining 3 squad-weeks as 2 squad-weeks for an invite-only AI Smart Alerts design-partner pilot (5 customers, no public GA promise at the Sept 22 summit) and 1 squad-week as a hardening/security buffer.",
+      "keywords": ["AI Smart Alerts", "design-partner", "pilot", "hardening buffer"],
+      "speaker": "Marcus Vance"
+    },
+    {
+      "id": "D5",
+      "text": "Raise the minimum Enterprise contract floor from $36k to $48k/year for newly created opportunities starting August 1 (pending Finance sign-off), while honoring the $36k floor on open proposals through September 30.",
+      "keywords": ["$48k", "$36k", "Enterprise", "August 1", "September 30"],
+      "speaker": "Marcus Vance"
+    }
+  ],
+  "gold_action_items": [
+    {
+      "id": "A1",
+      "owner": "Elena Morales",
+      "task": "Notify Northstar Logistics and Apex Retail of the August 14 beta and August 28 SCIM 2.0 milestones and send draft renewal addendums.",
+      "deadline": "June 25",
+      "keywords": ["Northstar", "Apex", "August 14", "August 28", "addendum"]
+    },
+    {
+      "id": "A2",
+      "owner": "Rachel Bennett",
+      "task": "Publish the finalized Q3 roadmap deck and one-pager for the board.",
+      "deadline": "June 26 3 PM",
+      "keywords": ["Q3 roadmap", "board", "one-pager", "June 26"]
+    },
+    {
+      "id": "A3",
+      "owner": "Elena Morales",
+      "task": "Send Marcus and Finance the pipeline impact model for raising the Enterprise contract floor to $48k.",
+      "deadline": "June 29",
+      "keywords": ["pipeline impact", "$48k", "Finance", "Enterprise"]
+    },
+    {
+      "id": "A4",
+      "owner": "Marcus Vance",
+      "task": "Present Q3 roadmap commitments to the board on June 29 and review the Enterprise pricing floor proposal with the CFO by July 2.",
+      "deadline": "July 2",
+      "keywords": ["board", "CFO", "pricing", "June 29", "July 2"]
+    },
+    {
+      "id": "A5",
+      "owner": "Daniel Cho",
+      "task": "Lock technical specifications for SAML SSO, SCIM 2.0, and audit log export by July 1 and share the OIN submission checklist with security engineering by July 3.",
+      "deadline": "July 3",
+      "keywords": ["specifications", "SAML SSO", "SCIM 2.0", "OIN", "July 1"]
+    },
+    {
+      "id": "A6",
+      "owner": "Rachel Bennett",
+      "task": "Coordinate with Legal and Finance on AI Smart Alerts add-on pricing and unit economics.",
+      "deadline": "July 10",
+      "keywords": ["AI Smart Alerts", "Legal", "Finance", "pricing"]
+    }
+  ],
+  "gold_risks": [
+    {
+      "id": "R1",
+      "text": "$420k in at-risk Q3 enterprise renewals (Northstar Logistics $240k renewing Sept 15, Apex Retail $180k) will churn without SAML SSO, SCIM provisioning, and automated audit log export.",
+      "keywords": ["$420k", "Northstar", "Apex", "churn", "September 15", "SSO"]
+    },
+    {
+      "id": "R2",
+      "text": "External review queue delay of 10–15 business days in the Okta Integration Network (OIN) could threaten Northstar's two-week sandbox testing window prior to September 15.",
+      "keywords": ["Okta Integration Network", "10 to 15", "delay", "Northstar", "September 15"]
+    },
+    {
+      "id": "R3",
+      "text": "Unresolved legal and unit-economics questions for AI Smart Alerts LLM inference costs (Pro tier inclusion vs $200/month add-on) plus tight engineering capacity with zero margin if unbuffered.",
+      "keywords": ["AI Smart Alerts", "LLM", "$200", "capacity", "buffer"]
+    },
+    {
+      "id": "R4",
+      "text": "Mid-market sales pushback on $160k combined pipeline (BluePeak Health, Veridian Supply) from cutting the Custom BI Report Builder, and potential Q3 pipeline slowdown if the $48k floor is applied too aggressively.",
+      "keywords": ["$160k", "BluePeak", "Veridian", "$48k", "pipeline"]
+    }
+  ],
+  "role_gold": {
+    "preset-pm": {
+      "must_surface": [
+        "14 squad-weeks Q3 allocation: 7w Enterprise Compliance (SSO/SCIM/Audit Logs), 4w KPI Template Pack (PDF + BigQuery), 2w AI Smart Alerts invite-only pilot, 1w hardening buffer",
+        "Cutting Custom BI Report Builder (9 squad-weeks) to Q4 discovery based on CRM evidence that BluePeak and Veridian only need 5 KPI templates and scheduled exports",
+        "Delivery milestones: August 14 beta for SAML SSO and automated audit logs, August 28 direct SCIM 2.0 endpoint, official OIN listing as September fast-follow",
+        "Deferring public GA announcement of AI Smart Alerts at the Sept 22 customer summit until Legal/Finance validate pricing by July 10"
+      ],
+      "low_priority": [
+        "Raising Enterprise floor from $36k to $48k and CFO pricing review",
+        "Internal details of Okta bearer-token configuration"
+      ]
+    },
+    "preset-sales": {
+      "must_surface": [
+        "Protecting $420k at-risk renewals (Northstar Logistics $240k on Sept 15, Apex Retail $180k) and unblocking $650k enterprise pipeline via August 14 SSO/audit log beta and August 28 SCIM 2.0",
+        "Addressing $160k mid-market deals (BluePeak Health, Veridian Supply) with 5 pre-built Executive KPI templates plus scheduled PDF and BigQuery exports instead of custom BI builder",
+        "Enterprise minimum contract value rising from $36k to $48k for new opportunities starting August 1, while grandfathering open proposals at $36k through September 30",
+        "Action items: send Northstar and Apex milestone addendums by June 25 and deliver $48k floor pipeline impact model by June 29"
+      ],
+      "low_priority": [
+        "Engineering squad-week math and 1-week hardening buffer breakdown",
+        "Okta Integration Network submission checklist for security engineering"
+      ]
+    },
+    "preset-exec": {
+      "must_surface": [
+        "Q3 board targets: $1.8M net-new ARR and >112% net revenue retention, protecting $420k at-risk renewals and $650k enterprise pipeline",
+        "Strategic trade-off cutting 9-week Custom BI Builder in favor of Enterprise Compliance (SSO/SCIM/Audit Logs) and lightweight KPI templates",
+        "De-risking September 15 Northstar renewal via direct SCIM 2.0 endpoint to bypass Okta marketplace review bottleneck",
+        "Commercial pricing lever: raising Enterprise minimum from $36k to $48k effective August 1 for new logos (CFO review by July 2) and holding AI Smart Alerts to an invite-only pilot until unit economics are verified"
+      ],
+      "low_priority": [
+        "Technical specification lock dates for engineering (July 1) and OIN checklist (July 3)",
+        "CRM details of individual mid-market dashboard requests"
+      ]
+    }
+  }
+}

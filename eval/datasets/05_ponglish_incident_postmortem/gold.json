@@ -1,0 +1,168 @@
+{
+  "meeting_id": "05_ponglish_incident_postmortem",
+  "title": "Postmortem incydentu SEV-1 — 47-minutowy downtime Checkout API",
+  "language": "mixed",
+  "transcript_file": "transcript.vtt",
+  "glossary_terms": [
+    {
+      "term": "SEV-1",
+      "expansion": "Severity 1 — incydent krytyczny powodujący niedostępność kluczowej usługi produkcyjnej"
+    },
+    {
+      "term": "PgBouncer",
+      "expansion": "Lekki connection pooler dla baz danych PostgreSQL"
+    },
+    {
+      "term": "SLA",
+      "expansion": "Service Level Agreement — gwarantowany w umowie poziom dostępności usługi (tu 99.95% miesięcznie)"
+    },
+    {
+      "term": "RCA",
+      "expansion": "Root Cause Analysis — formalny raport analizy przyczyn źródłowych incydentu dla klienta"
+    },
+    {
+      "term": "GMV",
+      "expansion": "Gross Merchandise Value — łączna wartość transakcji przetwarzanych przez platformę"
+    },
+    {
+      "term": "Squawk",
+      "expansion": "Statyczny linter migracji SQL dla PostgreSQL wykrywający operacje blokujące tabele"
+    },
+    {
+      "term": "ARR",
+      "expansion": "Annual Recurring Revenue — roczny powtarzalny przychód z kontraktu klienta"
+    }
+  ],
+  "gold_decisions": [
+    {
+      "id": "D1",
+      "text": "Wprowadzenie twardej blokady (freeze) na produkcyjne migracje bazodanowe i non-emergency deploye w piątki po 13:00 CET w GitHub Actions (z ręcznym override tylko dla hotfixów SEV-1 zatwierdzonych przez VP Engineering lub Lead SRE).",
+      "keywords": ["piątki po 13:00", "freeze", "GitHub Actions", "SEV-1"],
+      "speaker": "Dominik Kowal"
+    },
+    {
+      "id": "D2",
+      "text": "Wdrożenie obowiązkowego lintera migracji SQL (Squawk) w GitHub Actions blokującego operacje ACCESS EXCLUSIVE LOCK, wymóg code review DBA/Staff Engineera dla tabel >1 mln wierszy oraz testów na bazie perf-staging z 10 mln wierszy.",
+      "keywords": ["Squawk", "ACCESS EXCLUSIVE LOCK", "CONCURRENTLY", "perf-staging", "10 milionów"],
+      "speaker": "Rafał Nowakowski"
+    },
+    {
+      "id": "D3",
+      "text": "Sformalizowanie query_wait_timeout = 10s w Terraformie, rozdzielenie pul PgBouncer na osobne pule read-only i write oraz dodanie alertu Datadog przy >75% wysycenia puli.",
+      "keywords": ["PgBouncer", "query_wait_timeout", "10s", "read-only", "write", "75%"],
+      "speaker": "Dominik Kowal"
+    },
+    {
+      "id": "D4",
+      "text": "Proaktywne przyznanie 10% kredytu SLA (~38 tys. USD łącznie) trzem dotkniętym klientom Tier-1 Enterprise (w tym NordBank i Globex) bez czekania na reklamacje oraz zaoferowanie Globexowi dedykowanego technical briefingu z VP Engineering.",
+      "keywords": ["10%", "38 tysięcy", "SLA", "NordBank", "Globex", "technical briefing"],
+      "speaker": "Ewa Jabłońska"
+    }
+  ],
+  "gold_action_items": [
+    {
+      "id": "A1",
+      "owner": "Dominik Kowal",
+      "task": "Przygotować techniczną wersję Customer-Facing RCA i przekazać Michałowi i Ewie do zatwierdzenia.",
+      "deadline": "18 maja 15:00",
+      "keywords": ["RCA", "Customer-Facing", "18 maja"]
+    },
+    {
+      "id": "A2",
+      "owner": "Marta Górska",
+      "task": "Sformalizować query_wait_timeout = 10s w Terraformie, włączyć blokadę piątkowych deployów po 13:00 CET w GitHub Actions i dodać alert Datadog na 75% puli PgBouncera.",
+      "deadline": "19 maja",
+      "keywords": ["Terraform", "query_wait_timeout", "GitHub Actions", "Datadog", "75%"]
+    },
+    {
+      "id": "A3",
+      "owner": "Michał Bąk",
+      "task": "Wysłać zatwierdzony raport RCA i informację o proaktywnym kredycie SLA do CTO NordBanku, Globexu i trzeciego klienta Tier-1 oraz umówić technical briefing dla Globexu na 21 maja.",
+      "deadline": "19 maja rano",
+      "keywords": ["RCA", "NordBank", "Globex", "SLA", "21 maja"]
+    },
+    {
+      "id": "A4",
+      "owner": "Ewa Jabłońska",
+      "task": "Przedstawić podsumowanie incydentu, koszt 38 tys. USD kredytów SLA i zabezpieczenia na spotkaniu zarządu 19 maja oraz zatwierdzić z finansami noty kredytowe do 25 maja.",
+      "deadline": "25 maja",
+      "keywords": ["zarząd", "38 tysięcy", "noty kredytowe", "19 maja", "25 maja"]
+    },
+    {
+      "id": "A5",
+      "owner": "Rafał Nowakowski",
+      "task": "Wdrożyć linter Squawk w GitHub Actions i zaktualizować runbook bezpiecznych migracji PostgreSQL.",
+      "deadline": "20 maja",
+      "keywords": ["Squawk", "GitHub Actions", "runbook", "PostgreSQL"]
+    },
+    {
+      "id": "A6",
+      "owner": "Marta Górska",
+      "task": "Wdrożyć rozdzielenie pul PgBouncer na read-only i write na produkcji (przed południem).",
+      "deadline": "22 maja przed południem",
+      "keywords": ["PgBouncer", "read-only", "write", "22 maja"]
+    },
+    {
+      "id": "A7",
+      "owner": "Rafał Nowakowski",
+      "task": "Przygotować skrypt okresowego seedowania bazy perf-staging 10 milionami zanonimizowanych wierszy tabeli payment_intents.",
+      "deadline": "26 maja",
+      "keywords": ["perf-staging", "10 milionów", "payment_intents", "26 maja"]
+    }
+  ],
+  "gold_risks": [
+    {
+      "id": "R1",
+      "text": "Naruszenie miesięcznego SLA 99.95% (spadek do 99.89%) uruchamia kary umowne ~38 tys. USD (10% kredytu) dla trzech klientów Tier-1 oraz ~110 tys. USD utraconego GMV.",
+      "keywords": ["99.95%", "99.89%", "38 tysięcy", "110 tysięcy", "GMV", "SLA"]
+    },
+    {
+      "id": "R2",
+      "text": "Ryzyko churnu lub wymuszenia rabatu przy trwającym odnowieniu kontraktu Globexu wartego 280 tys. USD ARR oraz presja CTO NordBanku na raport RCA do 19 maja.",
+      "keywords": ["Globex", "280 tysięcy", "churn", "NordBank", "RCA"]
+    },
+    {
+      "id": "R3",
+      "text": "Brak reprezentatywnego wolumenu danych na stagingu (12 tys. vs 48 mln wierszy na produkcji) oraz brak automatycznego lintera migracji SQL pozwalały na niezauważone blokowanie tabel produkcyjnych.",
+      "keywords": ["staging", "12 tysięcy", "48 milionów", "linter", "lock"]
+    }
+  ],
+  "role_gold": {
+    "preset-dev": {
+      "must_surface": [
+        "Root cause awarii (47 min, 18:12–18:59 CET): migracja Flyway V214 dodała indeks na 48 mln wierszy payment_intents bez CONCURRENTLY (20-min lock), a PgBouncer miał query_wait_timeout = 0 zamiast 10s, wysycając wszystkie 200 połączeń",
+        "Dlaczego staging nie złapał błędu: tylko 12 tys. wierszy i brak lintera SQL — wdrożenie Squawk w GitHub Actions do 20 maja i seedowania perf-staging 10 mln wierszy do 26 maja",
+        "Zmiany infrastrukturalne: query_wait_timeout = 10s w Terraformie, alert Datadog 75% puli i blokada piątkowych deployów po 13:00 CET do 19 maja; rozdzielenie pul PgBouncer read/write do 22 maja",
+        "Recovery wymagało ręcznego pg_terminate_backend i restartu puli PgBouncera, ponieważ sam rollback checkout-service v4.18.2 do v4.18.1 nie zwolnił wiszących zapytań"
+      ],
+      "low_priority": [
+        "Wartość kontraktu Globexu (280 tys. USD ARR) i wystawienie not kredytowych przez finanse do 25 maja",
+        "Agenda wtorkowego posiedzenia zarządu 19 maja"
+      ]
+    },
+    "preset-exec": {
+      "must_surface": [
+        "Wpływ finansowy 47-minutowego incydentu SEV-1: spadek miesięcznego SLA do 99.89% (poniżej gwarancji 99.95%), ~38 tys. USD kredytów SLA i ~110 tys. USD utraconego GMV",
+        "Zagrożenie odnowienia kontraktu Globexu (280 tys. USD ARR) oraz eskalacja od CTO NordBanku wymagająca RCA do 19 maja",
+        "Decyzja biznesowa: proaktywne przyznanie 10% kredytu SLA trzem klientom Tier-1 i technical briefing z VP Engineering dla Globexu",
+        "Gwarancje procesowe na spotkanie zarządu 19 maja: twarda blokada piątkowych deployów po 13:00 CET i automatyczny linter migracji bazodanowych w CI/CD"
+      ],
+      "low_priority": [
+        "Nazwa konkretnego pliku migracji V214__add_merchant_lookup_idx.sql i komenda pg_terminate_backend",
+        "Parametr query_wait_timeout w Terraformie i skrypt seedowania bazy perf-staging"
+      ]
+    },
+    "preset-sales": {
+      "must_surface": [
+        "NordBank (CTO) żąda oficjalnego raportu RCA najpóźniej do wtorku 19 maja; Globex negocjuje odnowienie 280 tys. USD ARR — wysokie ryzyko churnu lub żądania rabatu",
+        "Zatwierdzony pakiet retencyjny: proaktywny 10% kredyt SLA (~38 tys. USD) bez konieczności składania reklamacji przez 3 klientów Tier-1 oraz technical briefing z VP Engineering dla Globexu 21 maja",
+        "Customer-Facing RCA gotowy w poniedziałek 18 maja do 15:00 do wysyłki klientom we wtorek 19 maja rano",
+        "Konkretne zabezpieczenia do zakomunikowania klientom: blokada piątkowych deployów po 13:00 i automatyczna weryfikacja migracji w CI/CD"
+      ],
+      "low_priority": [
+        "Szczegóły techniczne PgBouncer read/write pool, Terraform i seedowania 10 mln wierszy na perf-staging",
+        "Wewnętrzny timeline alertów PagerDuty między 18:04 a 18:54"
+      ]
+    }
+  }
+}

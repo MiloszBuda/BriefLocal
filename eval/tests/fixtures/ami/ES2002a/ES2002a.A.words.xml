@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nite:root nite:id="ES2002a.A.words" xmlns:nite="http://nite.sourceforge.net/">
+  <w nite:id="ES2002a.A.words0" starttime="1.10" endtime="1.45">Okay</w>
+  <w nite:id="ES2002a.A.words1" starttime="1.45" endtime="1.50" punc="true">,</w>
+  <w nite:id="ES2002a.A.words2" starttime="1.55" endtime="1.80">we</w>
+  <w nite:id="ES2002a.A.words3" starttime="1.82" endtime="2.10">need</w>
+  <w nite:id="ES2002a.A.words4" starttime="2.12" endtime="2.30">to</w>
+  <w nite:id="ES2002a.A.words5" starttime="2.32" endtime="2.70">keep</w>
+  <w nite:id="ES2002a.A.words6" starttime="2.72" endtime="3.20">production</w>
+  <w nite:id="ES2002a.A.words7" starttime="3.22" endtime="3.60">cost</w>
+  <w nite:id="ES2002a.A.words8" starttime="3.62" endtime="3.95">below</w>
+  <w nite:id="ES2002a.A.words9" starttime="3.98" endtime="4.40">twelve</w>
+  <w nite:id="ES2002a.A.words10" starttime="4.42" endtime="4.80">euros</w>
+  <w nite:id="ES2002a.A.words11" starttime="4.80" endtime="4.85" punc="true">.</w>
+  <w nite:id="ES2002a.A.words12" starttime="12.00" endtime="12.35">Agreed</w>
+  <w nite:id="ES2002a.A.words13" starttime="12.35" endtime="12.40" punc="true">,</w>
+  <w nite:id="ES2002a.A.words14" starttime="12.45" endtime="12.70">let</w>
+  <w nite:id="ES2002a.A.words15" starttime="12.70" endtime="12.82">'s</w>
+  <w nite:id="ES2002a.A.words16" starttime="12.85" endtime="13.20">drop</w>
+  <w nite:id="ES2002a.A.words17" starttime="13.22" endtime="13.55">voice</w>
+  <w nite:id="ES2002a.A.words18" starttime="13.58" endtime="14.10">recognition</w>
+  <w nite:id="ES2002a.A.words19" starttime="14.12" endtime="14.35">and</w>
+  <w nite:id="ES2002a.A.words20" starttime="14.38" endtime="14.70">use</w>
+  <w nite:id="ES2002a.A.words21" starttime="14.72" endtime="15.00">an</w>
+  <w nite:id="ES2002a.A.words22" starttime="15.02" endtime="15.40">LCD</w>
+  <w nite:id="ES2002a.A.words23" starttime="15.42" endtime="15.85">display</w>
+  <w nite:id="ES2002a.A.words24" starttime="15.85" endtime="15.90" punc="true">.</w>
+</nite:root>

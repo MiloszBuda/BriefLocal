@@ -1,0 +1,162 @@
+{
+  "meeting_id": "07_en_executive_budget",
+  "title": "Q3/Q4 Executive Budget, Headcount & Vendor Renewal Review",
+  "language": "en",
+  "transcript_file": "transcript.txt",
+  "glossary_terms": [
+    {
+      "term": "ARR",
+      "expansion": "Annual Recurring Revenue — annualized recurring subscription revenue"
+    },
+    {
+      "term": "NRR",
+      "expansion": "Net Revenue Retention — revenue retained and expanded from existing customer cohorts"
+    },
+    {
+      "term": "Burn Multiple",
+      "expansion": "Net cash burned divided by net-new ARR added — capital efficiency KPI (target <= 1.0x)"
+    },
+    {
+      "term": "G&A",
+      "expansion": "General and Administrative — corporate overhead functions (finance, legal, admin, ops)"
+    },
+    {
+      "term": "AE / SDR",
+      "expansion": "Account Executive / Sales Development Representative — enterprise closing and outbound sales roles"
+    },
+    {
+      "term": "APM",
+      "expansion": "Application Performance Monitoring — distributed tracing and performance observability in Datadog"
+    }
+  ],
+  "gold_decisions": [
+    {
+      "id": "D1",
+      "text": "Institute a company-wide hiring freeze through December 31 for all G&A, Operations, and junior/mid-level net-new roles (cutting 11 of 14 planned hires to save ~$910k), approving only 3 targeted exceptions: Staff ML Engineer backfill, Senior Platform Engineer backfill, and 1 EMEA Enterprise AE backfill (any further backfill requires CEO + CFO sign-off).",
+      "keywords": ["hiring freeze", "December 31", "910", "Staff ML", "Senior Platform", "EMEA Enterprise AE"],
+      "speaker": "Victoria Sterling"
+    },
+    {
+      "id": "D2",
+      "text": "Keep the existing 3.5% merit promotion pool intact for Q4 to mitigate attrition risk during the hiring freeze.",
+      "keywords": ["3.5 percent", "merit", "Q4", "attrition"],
+      "speaker": "Victoria Sterling"
+    },
+    {
+      "id": "D3",
+      "text": "Reject the proposed 32% ($240k/year) Datadog and Snowflake renewal hike: issue written non-renewal notice to Datadog before August 1 to avoid the August 10 auto-renewal trap, execute technical usage reductions, and target <= $720k combined annual spend.",
+      "keywords": ["Datadog", "Snowflake", "August 10", "720 thousand", "240 thousand"],
+      "speaker": "David Park"
+    },
+    {
+      "id": "D4",
+      "text": "Revise Sales and Account Management compensation effective July 1: add a 2% commission accelerator (12% total) for 2- or 3-year upfront-paid contracts, add a 15% commission clawback for churn within 6 months, and tie 20% of AM variable comp to NRR expansion (target >112%).",
+      "keywords": ["July 1", "12 percent", "clawback", "15 percent", "NRR", "112 percent"],
+      "speaker": "David Park"
+    }
+  ],
+  "gold_action_items": [
+    {
+      "id": "A1",
+      "owner": "David Park",
+      "task": "Issue updated H2 operating budget and hiring freeze guidelines to department heads by June 26 and submit updated burn-multiple model to the board by June 30.",
+      "deadline": "June 30",
+      "keywords": ["H2 operating budget", "hiring freeze", "board", "June 26", "June 30"]
+    },
+    {
+      "id": "A2",
+      "owner": "Ryan Castillo",
+      "task": "Open the EMEA Enterprise AE backfill req by June 26, finalize the revised H2 Sales/AM commission plan with Finance by June 29, and roll it out at the July 1 Q3 kickoff.",
+      "deadline": "July 1",
+      "keywords": ["EMEA Enterprise AE", "commission", "June 26", "June 29", "July 1"]
+    },
+    {
+      "id": "A3",
+      "owner": "Hannah Brooks",
+      "task": "Partner with Recruiting to open and fast-track the Staff ML Engineer and Senior Platform Engineer backfills.",
+      "deadline": "June 29",
+      "keywords": ["Recruiting", "Staff ML", "Senior Platform", "June 29"]
+    },
+    {
+      "id": "A4",
+      "owner": "Victoria Sterling",
+      "task": "Draft all-hands communication framing hiring discipline, 24-month runway goal, and intact 3.5% merit pool for review by June 29 ahead of the July 1 town hall.",
+      "deadline": "June 29",
+      "keywords": ["all-hands", "town hall", "24-month runway", "3.5 percent", "June 29"]
+    },
+    {
+      "id": "A5",
+      "owner": "Hannah Brooks",
+      "task": "Complete Datadog custom metric cardinality cleanup (moving non-prod logs to Grafana Loki) and Snowflake auto-suspend (60s) plus clustering key optimization to provide usage baselines.",
+      "deadline": "July 22",
+      "keywords": ["Datadog", "Grafana Loki", "Snowflake", "auto-suspend", "July 22"]
+    },
+    {
+      "id": "A6",
+      "owner": "David Park",
+      "task": "Send formal written non-renewal notice to Datadog with Legal by July 24 and lead Datadog/Snowflake commercial renegotiations targeting under $720k combined.",
+      "deadline": "July 24",
+      "keywords": ["non-renewal notice", "Datadog", "Snowflake", "720 thousand", "July 24"]
+    }
+  ],
+  "gold_risks": [
+    {
+      "id": "R1",
+      "text": "Burn multiple rose to 1.4x (vs 1.0x board target) with 22 months runway and NRR slipped 3 points to 108% due to SMB seat contractions; executing all 14 planned hires would push burn multiple to 1.55x.",
+      "keywords": ["1.4x", "1.0x", "22 months", "108 percent", "1.55x"]
+    },
+    {
+      "id": "R2",
+      "text": "Datadog and Snowflake vendor renewals threaten a 32% ($240k/year) cost spike on a $750k baseline, with a hard Datadog auto-renewal trap on August 10.",
+      "keywords": ["Datadog", "Snowflake", "32 percent", "240 thousand", "August 10", "auto-renewal"]
+    },
+    {
+      "id": "R3",
+      "text": "Loss of Staff ML Engineer and Senior Platform Engineer threatens AI extraction roadmap and SOC 2 resilience, plus attrition and on-call overload risk among remaining engineers during the hiring freeze.",
+      "keywords": ["Staff ML", "Senior Platform", "SOC 2", "attrition", "on-call"]
+    },
+    {
+      "id": "R4",
+      "text": "Low multi-year upfront deal share (28%) causing 60–90 day collections lag and tight enterprise quota coverage ($9M capacity at 72% attainment for $3.2M H2 net-new ARR target).",
+      "keywords": ["28 percent", "60 to 90", "quota", "3.2 million", "72 percent"]
+    }
+  ],
+  "role_gold": {
+    "preset-em": {
+      "must_surface": [
+        "Hiring freeze pauses 4 junior/mid-level engineering expansion reqs through Dec 31, while approving 2 critical senior backfills (Staff ML Engineer and Senior Platform Engineer) to protect AI extraction roadmap and SOC 2 resilience",
+        "Attrition and on-call overload risk for remaining engineers during freeze mitigated by keeping the 3.5% Q4 merit promotion pool intact and transparent town hall framing on July 1",
+        "Engineering technical deliverables by July 22: cut Datadog custom metric cardinality (~40% debug/staging waste -> Grafana Loki) and optimize Snowflake auto-suspend (15m -> 60s) and clustering keys (25% credit cut)",
+        "Fast-track Staff ML and Senior Platform backfill reqs with Recruiting by June 29"
+      ],
+      "low_priority": [
+        "Sales 12% multi-year commission accelerator and 6-month churn clawback mechanics",
+        "Account Management 20% variable comp weighting toward NRR expansion"
+      ]
+    },
+    "preset-exec": {
+      "must_surface": [
+        "Q2 headline KPIs: $18.4M ARR, 108% NRR (down 3 pts), 74% gross margin, 1.4x burn multiple (vs 1.0x board target), 22 months cash runway (targeting >=24 months entering next year)",
+        "Hiring freeze cuts 11 of 14 planned H2 hires (~$910k savings), bringing projected Q4 burn multiple from 1.55x down to 1.02x while preserving 3 key backfills and the 3.5% merit pool",
+        "Vendor cost control: blocking the August 10 Datadog auto-renewal trap and targeting <=$720k combined Datadog/Snowflake spend ($270k savings vs proposed 32% hike), potentially lifting gross margin to 76%",
+        "Sales multi-year upfront accelerator pulls forward ~$600k cash collections (~2 extra months runway) for <$45k incremental commission while pushing NRR back above 112%"
+      ],
+      "low_priority": [
+        "Specific technical details of Grafana Loki migration, APM traces, and Snowflake clustering keys",
+        "Internal Recruiting req opening mechanics for individual roles"
+      ]
+    },
+    "preset-sales": {
+      "must_surface": [
+        "H2 net-new ARR target of $3.2M with 10 ramped AEs ($9M quota capacity at 72% attainment); 2 SDR hires frozen while 1 EMEA Enterprise AE backfill is approved (req open June 26)",
+        "Revised compensation effective July 1: 12% commission accelerator (up from 10%) for 2–3 year upfront-paid contracts, 15% commission clawback for churn within 6 months",
+        "20% of Account Management variable comp tied to NRR expansion to recover NRR from 108% (SMB seat contractions) back above 112% and lift multi-year upfront share from 28% to 45%",
+        "Finalize comp plan with Finance by June 29 and roll out at July 1 Q3 kickoff"
+      ],
+      "low_priority": [
+        "Datadog custom metrics cardinality cleanup, Grafana Loki migration, and Snowflake auto-suspend tuning",
+        "Engineering Staff ML and Senior Platform backfill recruiting and SOC 2 resilience details"
+      ]
+    }
+  }
+}

@@ -1,0 +1,89 @@
+{
+  "schema_version": "1.0",
+  "canonical_roles": [
+    "preset-pm",
+    "preset-dev",
+    "preset-em",
+    "preset-sales",
+    "preset-exec"
+  ],
+  "datasets": [
+    {
+      "meeting_id": "01_pl_sprint_planning",
+      "title": "Planowanie Sprintu 24 — moduł rozliczeń PayFlow",
+      "language": "pl",
+      "format": "vtt",
+      "transcript_path": "01_pl_sprint_planning/transcript.vtt",
+      "gold_path": "01_pl_sprint_planning/gold.json",
+      "roles": ["preset-pm", "preset-dev", "preset-em"],
+      "category": "sprint_planning",
+      "is_long": false
+    },
+    {
+      "meeting_id": "02_ponglish_arch_review",
+      "title": "Architecture Review — migracja OrderService na mikroserwisy (gRPC, Kafka, Kong)",
+      "language": "mixed",
+      "format": "txt",
+      "transcript_path": "02_ponglish_arch_review/transcript.txt",
+      "gold_path": "02_ponglish_arch_review/gold.json",
+      "roles": ["preset-dev", "preset-em", "preset-pm"],
+      "category": "architecture_review",
+      "is_long": false
+    },
+    {
+      "meeting_id": "03_en_product_roadmap",
+      "title": "Q3 Product Roadmap Prioritization & Revenue Alignment",
+      "language": "en",
+      "format": "srt",
+      "transcript_path": "03_en_product_roadmap/transcript.srt",
+      "gold_path": "03_en_product_roadmap/gold.json",
+      "roles": ["preset-pm", "preset-sales", "preset-exec"],
+      "category": "product_roadmap",
+      "is_long": false
+    },
+    {
+      "meeting_id": "04_pl_sales_discovery",
+      "title": "Rozmowa discovery i ofertowa z klientem PolMet SA (platforma łańcucha dostaw)",
+      "language": "pl",
+      "format": "txt",
+      "transcript_path": "04_pl_sales_discovery/transcript.txt",
+      "gold_path": "04_pl_sales_discovery/gold.json",
+      "roles": ["preset-sales", "preset-dev", "preset-pm"],
+      "category": "sales_discovery",
+      "is_long": false
+    },
+    {
+      "meeting_id": "05_ponglish_incident_postmortem",
+      "title": "Postmortem incydentu SEV-1 — 47-minutowy downtime Checkout API",
+      "language": "mixed",
+      "format": "vtt",
+      "transcript_path": "05_ponglish_incident_postmortem/transcript.vtt",
+      "gold_path": "05_ponglish_incident_postmortem/gold.json",
+      "roles": ["preset-dev", "preset-exec", "preset-sales"],
+      "category": "incident_postmortem",
+      "is_long": false
+    },
+    {
+      "meeting_id": "06_pl_long_quarterly_sync",
+      "title": "Kwartalny sync międzywydziałowy Q2/Q3 — Produkt, Architektura, Ludzie, Sprzedaż i Finanse",
+      "language": "pl",
+      "format": "txt",
+      "transcript_path": "06_pl_long_quarterly_sync/transcript.txt",
+      "gold_path": "06_pl_long_quarterly_sync/gold.json",
+      "roles": ["preset-dev", "preset-em", "preset-exec"],
+      "category": "quarterly_sync",
+      "is_long": true
+    },
+    {
+      "meeting_id": "07_en_executive_budget",
+      "title": "Q3/Q4 Executive Budget, Headcount & Vendor Renewal Review",
+      "language": "en",
+      "format": "txt",
+      "transcript_path": "07_en_executive_budget/transcript.txt",
+      "gold_path": "07_en_executive_budget/gold.json",
+      "roles": ["preset-em", "preset-exec", "preset-sales"],
+      "category": "executive_budget",
+      "is_long": false
+    }
+  ]
+}

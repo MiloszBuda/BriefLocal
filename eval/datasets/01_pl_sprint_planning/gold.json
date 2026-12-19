@@ -1,0 +1,179 @@
+{
+  "meeting_id": "01_pl_sprint_planning",
+  "title": "Planowanie Sprintu 24 — moduł rozliczeń PayFlow",
+  "language": "pl",
+  "transcript_file": "transcript.vtt",
+  "glossary_terms": [
+    {
+      "term": "3DS2",
+      "expansion": "3-D Secure 2 — protokół silnego uwierzytelniania płatności kartą w banku"
+    },
+    {
+      "term": "NPS",
+      "expansion": "Net Promoter Score — wskaźnik satysfakcji i lojalności klientów"
+    },
+    {
+      "term": "TaxEngine",
+      "expansion": "Wewnętrzny moduł backendowy odpowiedzialny za naliczanie stawek podatku VAT"
+    },
+    {
+      "term": "CSV",
+      "expansion": "Comma-Separated Values — format eksportu danych faktur do systemów księgowych (np. Comarch ERP)"
+    },
+    {
+      "term": "QA",
+      "expansion": "Quality Assurance — zespół i proces testowania oraz weryfikacji jakości wydań"
+    },
+    {
+      "term": "PR",
+      "expansion": "Pull Request — propozycja zmian w kodzie przekazywana do recenzji i testów"
+    }
+  ],
+  "gold_decisions": [
+    {
+      "id": "D1",
+      "text": "Migracja na Stripe Webhook v3 oraz wdrożenie odświeżania statusu płatności 3DS2 za pomocą pollingu co 3 sekundy (WebSocket odłożony na później).",
+      "keywords": ["Stripe Webhook v3", "3DS2", "polling", "WebSocket"],
+      "speaker": "Anna Kowalska"
+    },
+    {
+      "id": "D2",
+      "text": "Odłożenie trybu ciemnego (dark mode) do backlogu na Q3 i realizacja w Sprincie 24 eksportu faktur do CSV dla klientów pilotażowych.",
+      "keywords": ["tryb ciemny", "Q3", "CSV", "eksport"],
+      "speaker": "Anna Kowalska"
+    },
+    {
+      "id": "D3",
+      "text": "Podział refaktoryzacji modułu TaxEngine na dwa sprinty: w Sprincie 24 wydzielenie kalkulatora stawek VAT UE i testy jednostkowe (5 SP), a czyszczenie legacy w Sprincie 25.",
+      "keywords": ["TaxEngine", "dwa sprinty", "VAT", "UE", "Sprint 25"],
+      "speaker": "Anna Kowalska"
+    },
+    {
+      "id": "D4",
+      "text": "Wprowadzenie twardego limitu zakresu dat do 90 dni dla synchronicznego eksportu CSV w wersji MVP z wyraźnym komunikatem w UI.",
+      "keywords": ["90 dni", "CSV", "limit", "MVP"],
+      "speaker": "Anna Kowalska"
+    },
+    {
+      "id": "D5",
+      "text": "Ustalenie zasad jakościowych na Sprint 24: plan testów przed kodowaniem dla ticketów powyżej 3 SP oraz przekazanie pierwszych PR-ów backendowych do QA najpóźniej w środę 13 maja w południe.",
+      "keywords": ["plan testów", "13 maja", "QA", "PR"],
+      "speaker": "Marek Zieliński"
+    }
+  ],
+  "gold_action_items": [
+    {
+      "id": "A1",
+      "owner": "Anna Kowalska",
+      "task": "Zaktualizować roadmapę i Sprint 24 w Jirze oraz poinformować dział wsparcia o odłożeniu trybu ciemnego.",
+      "deadline": "dzisiaj",
+      "keywords": ["Jira", "roadmapa", "tryb ciemny", "wsparcie"]
+    },
+    {
+      "id": "A2",
+      "owner": "Tomasz Nowak",
+      "task": "Skonfigurować nowy klucz sandboxa Stripe na środowisku staging oraz przygotować skrypt generujący testowe webhooki dla QA.",
+      "deadline": "5 maja",
+      "keywords": ["sandbox", "Stripe", "staging", "webhook"]
+    },
+    {
+      "id": "A3",
+      "owner": "Marek Zieliński",
+      "task": "Porozmawiać z Dawidem z zespołu Platform o oddelegowaniu testera automatycznego na 2 dni wsparcia dla QA.",
+      "deadline": "jutro",
+      "keywords": ["Dawid", "Platform", "tester automatyczny", "QA"]
+    },
+    {
+      "id": "A4",
+      "owner": "Paulina Kaczmarek",
+      "task": "Przygotować checklistę przypadków brzegowych dla stawek VAT UE pod testy jednostkowe TaxEngine.",
+      "deadline": "6 maja",
+      "keywords": ["checklista", "VAT UE", "TaxEngine", "testy"]
+    },
+    {
+      "id": "A5",
+      "owner": "Tomasz Nowak",
+      "task": "Wysłać Karolinie specyfikację OpenAPI dla nowych endpointów statusu płatności i eksportu CSV.",
+      "deadline": "dzisiaj 16:00",
+      "keywords": ["OpenAPI", "endpoint", "CSV", "Karolina"]
+    },
+    {
+      "id": "A6",
+      "owner": "Karolina Wiśniewska",
+      "task": "Dostarczyć makietę i działający komponent pollingu 3DS2 na środowisku dev.",
+      "deadline": "7 maja",
+      "keywords": ["polling", "3DS2", "dev", "komponent"]
+    },
+    {
+      "id": "A7",
+      "owner": "Krzysztof",
+      "task": "Naprawić błąd BUG-412 (dublowanie maili po nieudanej płatności kartą) przez dodanie klucza idempotencji w kolejce powiadomień.",
+      "deadline": "5 maja",
+      "keywords": ["BUG-412", "idempotencja", "maile", "kolejka"]
+    }
+  ],
+  "gold_risks": [
+    {
+      "id": "R1",
+      "text": "Spadek dostępności (capacity) zespołu z 52 do 38 story pointów z powodu urlopu Krzysztofa (6–10 maja) oraz wsparcia poprzedniego release'u przez Paulinę.",
+      "keywords": ["capacity", "38", "urlop", "Krzysztof", "Paulina"]
+    },
+    {
+      "id": "R2",
+      "text": "Ryzyko wąskiego gardła w QA i niezdążenia z pełną regresją płatności przed code freeze 15 maja, spotęgowane brakiem sandboxa Stripe na stagingu.",
+      "keywords": ["wąskie gardło", "QA", "regresja", "15 maja", "staging"]
+    },
+    {
+      "id": "R3",
+      "text": "Ryzyko błędów na fakturach B2B przy braku testów stawek odwrotnego obciążenia UE w przerośniętej klasie TaxEngine (2000 linii).",
+      "keywords": ["TaxEngine", "VAT", "odwrotne obciążenie", "błędy"]
+    },
+    {
+      "id": "R4",
+      "text": "Ryzyko przekroczenia 30-sekundowego timeoutu na Nginx przy synchronicznym eksporcie CSV powyżej 10 tysięcy faktur.",
+      "keywords": ["timeout", "Nginx", "30", "CSV", "10 tysięcy"]
+    }
+  ],
+  "role_gold": {
+    "preset-pm": {
+      "must_surface": [
+        "Premiera płatności cyklicznych B2B zaplanowana na 18 maja i domknięcie zakresu Sprintu 24 na 35 story pointów",
+        "Odłożenie trybu ciemnego do backlogu Q3 na rzecz eksportu faktur CSV dla klientów pilotażowych (Comarch ERP)",
+        "Limit 90 dni w eksporcie CSV na MVP z jasnym komunikatem w UI",
+        "Rozwiązanie problemu wiszącego spinnera 3DS2 (główny problem w ankiecie NPS) przez polling co 3 sekundy",
+        "Wewnętrzne demo dla zespołu Customer Success w piątek 8 maja o 14:00"
+      ],
+      "low_priority": [
+        "Implementacja cache w Redisie na 2 sekundy w endpoincie GET /payments/{id}/status",
+        "Szczegóły 2000-liniowej klasy TaxEngine i klucza idempotencji w kolejce powiadomień",
+        "Specyfikacja OpenAPI do mockowania danych między backendem a frontendem"
+      ]
+    },
+    "preset-dev": {
+      "must_surface": [
+        "Migracja na Stripe Webhook v3 z obsługą zdarzenia invoice.payment_action_required i lekki endpoint GET /payments/{id}/status z cache w Redisie (2 s)",
+        "Podział refaktoryzacji TaxEngine (2000 linii) na 2 sprinty — najpierw kalkulator stawek VAT UE i testy jednostkowe",
+        "Limit 90 dni dla eksportu CSV w celu uniknięcia 30-sekundowego timeoutu na Nginx",
+        "Naprawa BUG-412 przez dodanie klucza idempotencji w kolejce powiadomień przed 5 maja",
+        "Konfiguracja sandboxa Stripe na stagingu i skryptu testowych webhooków do 5 maja oraz specyfikacja OpenAPI dzisiaj do 16:00"
+      ],
+      "low_priority": [
+        "Ankieta NPS i komunikacja z działem wsparcia o zmianach na roadmapie",
+        "Demo wewnętrzne dla zespołu Customer Success w piątek 8 maja"
+      ]
+    },
+    "preset-em": {
+      "must_surface": [
+        "Spadek capacity zespołu z 52 do 38 story pointów (urlop Krzysztofa 6–10 maja i wsparcie QA), finalny zakres 35 SP z buforem 3 SP",
+        "Ryzyko wąskiego gardła w QA przed code freeze 15 maja i potrzeba wsparcia testera automatycznego z zespołu Platform",
+        "Zasada planu testów przed kodowaniem dla zadań powyżej 3 SP oraz przekazanie PR-ów backendowych do QA do 13 maja w południe",
+        "Podział refaktoryzacji TaxEngine na dwa sprinty dla utrzymania przewidywalnego velocity przed wdrożeniem 18 maja",
+        "Priorytetowe przypisanie BUG-412 Krzysztofowi przed urlopem z code review Tomasza 5 maja"
+      ],
+      "low_priority": [
+        "Dokładny interwał cache w Redisie (2 sekundy) i szczegóły komponentu CSS trybu ciemnego",
+        "Nazwa systemu księgowego klientów pilotażowych (Comarch ERP)"
+      ]
+    }
+  }
+}

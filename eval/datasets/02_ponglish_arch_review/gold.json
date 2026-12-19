@@ -1,0 +1,179 @@
+{
+  "meeting_id": "02_ponglish_arch_review",
+  "title": "Architecture Review — migracja OrderService na mikroserwisy (gRPC, Kafka, Kong)",
+  "language": "mixed",
+  "transcript_file": "transcript.txt",
+  "glossary_terms": [
+    {
+      "term": "BFF",
+      "expansion": "Backend for Frontend — warstwa agregująca API dedykowana pod aplikacje klienckie"
+    },
+    {
+      "term": "CDC",
+      "expansion": "Change Data Capture — przechwytywanie zmian z bazy danych (tu przez Debezium) do strumienia zdarzeń"
+    },
+    {
+      "term": "DLQ",
+      "expansion": "Dead Letter Queue — kolejka/topic dla nieprzetworzonych komunikatów błędnych"
+    },
+    {
+      "term": "PII",
+      "expansion": "Personally Identifiable Information — dane osobowe podlegające ochronie (np. PESEL, adres)"
+    },
+    {
+      "term": "RBAC",
+      "expansion": "Role-Based Access Control — kontrola dostępu oparta na rolach"
+    },
+    {
+      "term": "SLO",
+      "expansion": "Service Level Objective — wewnętrzny docelowy poziom jakości usługi (tu p99 <= 200 ms)"
+    },
+    {
+      "term": "MTTR",
+      "expansion": "Mean Time To Recovery — średni czas przywrócenia usługi po awarii"
+    },
+    {
+      "term": "JWKS",
+      "expansion": "JSON Web Key Set — zestaw kluczy publicznych do lokalnej weryfikacji podpisu tokenów JWT"
+    },
+    {
+      "term": "ADR",
+      "expansion": "Architecture Decision Record — dokument rejestrujący decyzję architektoniczną"
+    },
+    {
+      "term": "MDM",
+      "expansion": "Mobile Device Management — korporacyjny system zarządzania aktualizacjami aplikacji mobilnych"
+    }
+  ],
+  "gold_decisions": [
+    {
+      "id": "D1",
+      "text": "Wdrożenie szyfrowania payloadu DLQ (orders.events.dlq) przez AWS KMS, skrócenie retencji z 30 do 7 dni i nałożenie restrykcyjnych ACL przed wyjściem na produkcję; pełna tokenizacja PII przeniesiona do tech debtu na Q3.",
+      "keywords": ["DLQ", "AWS KMS", "7 dni", "ACL", "PII", "Q3"],
+      "speaker": "Piotr Mazur"
+    },
+    {
+      "id": "D2",
+      "text": "Zastąpienie synchronicznej walidacji RBAC w legacy AuthService lokalną weryfikacją JWT/JWKS w Kong API Gateway z TTL 5 minut i listą natychmiastowych unieważnień (revocation list) w Redisie.",
+      "keywords": ["JWT", "JWKS", "Kong", "TTL 5 minut", "Redis", "RBAC"],
+      "speaker": "Piotr Mazur"
+    },
+    {
+      "id": "D3",
+      "text": "Zamrożenie rozwoju /v1/orders w monolicie (tylko krytyczne bugfixy, 6-miesięczny okres deprecacji) oraz budowa wszystkich nowych funkcji (Checkout 2.0, split-payments) wyłącznie na /v2/orders z cursor-based pagination w nowym BFF.",
+      "keywords": ["/v1/orders", "/v2/orders", "6 miesięcy", "cursor-based pagination", "Checkout 2.0"],
+      "speaker": "Piotr Mazur"
+    },
+    {
+      "id": "D4",
+      "text": "Przeprowadzenie stopniowego canary rolloutu na OrderCore w Kongu: 5% ruchu 28 maja, 25% po 48 godzinach i 100% 4 czerwca (8 dni przed premierą Checkout 2.0).",
+      "keywords": ["canary", "28 maja", "5%", "4 czerwca", "OrderCore"],
+      "speaker": "Piotr Mazur"
+    }
+  ],
+  "gold_action_items": [
+    {
+      "id": "A1",
+      "owner": "Michał Kamiński",
+      "task": "Zaimplementować szyfrowanie payloadu DLQ przez AWS KMS oraz skrócić retencję topicu orders.events.dlq do 7 dni wraz z testami automatycznymi na stagingu.",
+      "deadline": "20 maja",
+      "keywords": ["DLQ", "AWS KMS", "retencja", "7 dni", "staging"]
+    },
+    {
+      "id": "A2",
+      "owner": "Łukasz Dąbrowski",
+      "task": "Eskalować do Engineering Managera zespołu Platform priorytet dla Marcina Wójcika na konfigurację ACL Kafki i pluginu JWT w Kongu (do 22 maja).",
+      "deadline": "dzisiaj",
+      "keywords": ["Platform", "Marcin Wójcik", "ACL", "Kong", "JWT"]
+    },
+    {
+      "id": "A3",
+      "owner": "Agnieszka Lewicka",
+      "task": "Przygotować komunikację dla Account Managerów i klientów retail o 6-miesięcznym wygaszaniu /v1/orders oraz zaktualizować dokumentację API o 5-minutowy TTL uprawnień RBAC.",
+      "deadline": "15 maja",
+      "keywords": ["/v1/orders", "retail", "dokumentacja", "RBAC"]
+    },
+    {
+      "id": "A4",
+      "owner": "Michał Kamiński",
+      "task": "Napisać i wrzucić do recenzji dokument ADR-014 opisujący walidację JWT/JWKS w Kongu oraz kontrakt /v2/orders.",
+      "deadline": "18 maja",
+      "keywords": ["ADR-014", "JWT", "JWKS", "/v2/orders"]
+    },
+    {
+      "id": "A5",
+      "owner": "Łukasz Dąbrowski",
+      "task": "Zaktualizować runbook on-call oraz budżet capacity zespołu na Q2 uwzględniając 15% narzutu ops na równoległe utrzymanie monolitu i OrderCore.",
+      "deadline": "21 maja",
+      "keywords": ["runbook", "on-call", "capacity", "15%"]
+    },
+    {
+      "id": "A6",
+      "owner": "Łukasz Dąbrowski",
+      "task": "Zorganizować wspólny game day z zespołem SRE przed 28 maja w celu przetestowania rollbacku w Kongu poniżej 2 minut.",
+      "deadline": "przed 28 maja",
+      "keywords": ["game day", "SRE", "rollback", "Kong"]
+    }
+  ],
+  "gold_risks": [
+    {
+      "id": "R1",
+      "text": "Ryzyko bezpieczeństwa i compliance (RODO, lipcowy audyt): nieszyfrowane dane PII (PESEL, adresy) zapisywane w plaintext na topicu Kafka orders.events.dlq z 30-dniową retencją.",
+      "keywords": ["PII", "plaintext", "DLQ", "RODO", "audyt"]
+    },
+    {
+      "id": "R2",
+      "text": "Ryzyko naruszenia SLO (200 ms): synchroniczny call Konga do legacy AuthService powoduje skoki p99 latency powyżej 420 ms podczas GC pause.",
+      "keywords": ["p99", "420 ms", "SLO", "200 ms", "AuthService", "GC pause"]
+    },
+    {
+      "id": "R3",
+      "text": "Zależność międzyzespołowa od przeciążonego zespołu Platform (migracja Kubernetes 1.28 na 1.30), która może zablokować ACL-e na Kafce MSK i plugin JWT w Kongu.",
+      "keywords": ["Platform", "Kubernetes", "ACL", "MSK", "zależność"]
+    },
+    {
+      "id": "R4",
+      "text": "Wzrost obciążenia operacyjnego (~15% capacity) i ryzyko wyższego MTTR przez 6-miesięczne równoległe utrzymanie monolitu (/v1/orders) oraz nowego OrderCore.",
+      "keywords": ["15%", "MTTR", "monolit", "OrderCore", "on-call"]
+    }
+  ],
+  "role_gold": {
+    "preset-dev": {
+      "must_surface": [
+        "Nieszyfrowane dane PII (PESEL, adres) w topicu Kafka orders.events.dlq — wdrożenie envelope encryption w AWS KMS i retencji 7 dni do 20 maja",
+        "Skok p99 latency powyżej 420 ms przez synchroniczne wywołania AuthService — przejście na lokalną weryfikację JWT/JWKS w Kongu (TTL 5 min + revocation list w Redisie, spadek p99 do 32 ms)",
+        "Nowy kontrakt /v2/orders z cursor-based pagination (uniknięcie OOM przy dużych koszykach) oraz dokument ADR-014 do 18 maja",
+        "Komunikacja BFF–OrderCore po gRPC/Protobuf v3 (spadek p95 z 85 ms do 18 ms) i CDC przez Debezium na PostgreSQL",
+        "Canary rollout w Kongu od 28 maja (5% -> 25% -> 100% 4 czerwca) z testem rollbacku poniżej 2 minut"
+      ],
+      "low_priority": [
+        "Komunikacja Account Managerów z dwoma klientami retail korzystającymi z MDM",
+        "Harmonogram funkcji biznesowych split-payments w Checkout 2.0"
+      ]
+    },
+    "preset-em": {
+      "must_surface": [
+        "Krytyczna zależność od zespołu Platform (przeciążonego migracją K8s 1.28->1.30) w zakresie ACL Kafki i pluginu JWT — pilna eskalacja do EM-a Platformy dzisiaj",
+        "Równoległe utrzymanie monolitu i OrderCore przez 6 miesięcy zabiera 15% capacity inżynierskiego i grozi wzrostem MTTR — aktualizacja runbooka on-call do 21 maja",
+        "Pragmatyczne odłożenie pełnej tokenizacji PII na Q3 chroni termin premiery 12 czerwca przed 3-tygodniowym opóźnieniem",
+        "Stopniowy canary rollout (28 maja – 4 czerwca) poprzedzony wspólnym game day z SRE (rollback < 2 min)"
+      ],
+      "low_priority": [
+        "Szczegóły techniczne Protobuf v3 i różnica p95 85 ms vs 18 ms w PoC",
+        "Format headera Deprecation i cursor-based pagination w /v2/orders"
+      ]
+    },
+    "preset-pm": {
+      "must_surface": [
+        "Utrzymanie terminu premiery Checkout 2.0 i funkcji split-payments na 12 czerwca dzięki odłożeniu pełnej tokenizacji PII na Q3",
+        "6-miesięczny okres deprecacji /v1/orders chroni 14% aktywnych użytkowników mobilnych i dwóch klientów retail na MDM",
+        "Natychmiastowa dezaktywacja sesji przez Redis spełnia umowy SLA klientów enterprise, a 5-minutowy TTL zmian ról RBAC wymaga dopisania w dokumentacji API",
+        "Przygotowanie notatki komunikacyjnej dla Account Managerów i dokumentacji do 15 maja"
+      ],
+      "low_priority": [
+        "Szczegóły konfiguracji Debezium CDC, uprawnień Terraform na klastrze MSK i GC pause w AuthService",
+        "Metryki wewnętrznego PoC gRPC i konfiguracja alertów Prometheusa"
+      ]
+    }
+  }
+}

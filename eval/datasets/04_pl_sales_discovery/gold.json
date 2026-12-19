@@ -1,0 +1,176 @@
+{
+  "meeting_id": "04_pl_sales_discovery",
+  "title": "Rozmowa discovery i ofertowa z klientem PolMet SA (platforma łańcucha dostaw)",
+  "language": "pl",
+  "transcript_file": "transcript.txt",
+  "glossary_terms": [
+    {
+      "term": "PoC",
+      "expansion": "Proof of Concept — czterotygodniowy pilotaż weryfikujący działanie systemu w zakładzie w Katowicach"
+    },
+    {
+      "term": "OTIF",
+      "expansion": "On-Time In-Full — wskaźnik terminowości i kompletności dostaw"
+    },
+    {
+      "term": "DPA",
+      "expansion": "Data Processing Agreement — umowa powierzenia przetwarzania danych osobowych (RODO)"
+    },
+    {
+      "term": "IOD",
+      "expansion": "Inspektor Ochrony Danych — osoba odpowiedzialna za zgodność z RODO u klienta"
+    },
+    {
+      "term": "SAP ECC 6.0",
+      "expansion": "Starsza wersja systemu ERP firmy SAP używana przez PolMet SA bez warstwy REST API"
+    },
+    {
+      "term": "IDoc",
+      "expansion": "Intermediate Document — standardowy format wymiany dokumentów wsadowych w SAP"
+    },
+    {
+      "term": "RFC",
+      "expansion": "Remote Function Call — protokół wywołań zdalnych w systemach SAP"
+    },
+    {
+      "term": "PGP",
+      "expansion": "Pretty Good Privacy — kryptograficzne szyfrowanie plików przesyłanych przez SFTP"
+    }
+  ],
+  "gold_decisions": [
+    {
+      "id": "D1",
+      "text": "Wybór architektury chmurowej w regionie UE (GCP Warszawa) z umową DPA i certyfikatem ISO 27001 zamiast wdrożenia on-premise (które przekroczyłoby budżet utrzymania 45 tys. PLN/rok).",
+      "keywords": ["GCP Warszawa", "chmura", "UE", "on-premise", "ISO 27001", "DPA"],
+      "speaker": "Andrzej Kowalczyk"
+    },
+    {
+      "id": "D2",
+      "text": "Zmiana modelu szkoleń dla 60 użytkowników na Train-the-Trainer (12 liderów zmian + nagrania), obniżająca koszt szkoleń z 35 tys. do 12 tys. PLN netto w celu zmieszczenia projektu poniżej limitu 380 tys. PLN.",
+      "keywords": ["Train-the-Trainer", "12 tysięcy", "35 tysięcy", "380 tysięcy", "szkolenia"],
+      "speaker": "Andrzej Kowalczyk"
+    },
+    {
+      "id": "D3",
+      "text": "Integracja z SAP ECC 6.0 w Fazie 1 przez nocną synchronizację wsadową IDoc/SFTP (01:00–04:00) oraz godzinny plik przyrostowy CSV w ciągu dnia (zamiast pełnego real-time), z szyfrowaniem PGP i allowlistą stałych IP.",
+      "keywords": ["SAP ECC 6.0", "IDoc", "SFTP", "01:00", "04:00", "godzinny", "PGP"],
+      "speaker": "Andrzej Kowalczyk"
+    },
+    {
+      "id": "D4",
+      "text": "Realizacja 4-tygodniowego PoC w zakładzie w Katowicach na ręcznie wyeksportowanej anonimizowanej próbce danych z 90 dni (bez produkcyjnego VPN), z celem zamknięcia PoC do 15 maja, podpisania umowy do 30 maja i go-live 1 października.",
+      "keywords": ["PoC", "Katowice", "15 maja", "30 maja", "1 października", "90 dni"],
+      "speaker": "Katarzyna Majewska"
+    },
+    {
+      "id": "D5",
+      "text": "Uruchomienie portalu dla 20 dostawców w języku polskim i angielskim od go-live 1 października (bez dodatkowego kosztu), z wersją wyłącznie polską na czas PoC.",
+      "keywords": ["portal dostawców", "polski", "angielski", "1 października"],
+      "speaker": "Janusz Wróbel"
+    }
+  ],
+  "gold_action_items": [
+    {
+      "id": "A1",
+      "owner": "Katarzyna Majewska",
+      "task": "Wysłać wzór NDA, certyfikat ISO 27001 oraz standardową umowę DPA do weryfikacji przez IOD PolMet SA.",
+      "deadline": "dzisiaj 17:00",
+      "keywords": ["NDA", "ISO 27001", "DPA", "IOD"]
+    },
+    {
+      "id": "A2",
+      "owner": "Katarzyna Majewska",
+      "task": "Przesłać finalną ofertę handlową Business Plus z modelem Train-the-Trainer (12 tys. PLN) i harmonogramem PoC oraz ustawić przegląd oferty na 23 kwietnia o 10:00.",
+      "deadline": "22 kwietnia",
+      "keywords": ["oferta", "Business Plus", "Train-the-Trainer", "22 kwietnia", "23 kwietnia"]
+    },
+    {
+      "id": "A3",
+      "owner": "Andrzej Kowalczyk",
+      "task": "Podpisać umowę NDA po stronie PolMet SA.",
+      "deadline": "23 kwietnia",
+      "keywords": ["NDA", "podpisanie", "23 kwietnia"]
+    },
+    {
+      "id": "A4",
+      "owner": "Bartosz Szymański",
+      "task": "Przygotować i wysłać Markowi Lisowi specyfikację techniczną konektora SFTP/IDoc ze stałymi adresami IP z GCP Warszawa oraz listą pól godzinnego pliku przyrostowego.",
+      "deadline": "24 kwietnia",
+      "keywords": ["specyfikacja", "SFTP", "IDoc", "GCP Warszawa", "IP"]
+    },
+    {
+      "id": "A5",
+      "owner": "Janusz Wróbel",
+      "task": "Opracować dokument kryteriów sukcesu PoC dla zakładu w Katowicach (prognozowanie zapasów, awizacje 20 dostawców, raport OTIF).",
+      "deadline": "24 kwietnia",
+      "keywords": ["kryteria sukcesu", "PoC", "Katowice", "OTIF"]
+    },
+    {
+      "id": "A6",
+      "owner": "Marek Lis",
+      "task": "Przygotować anonimizowaną próbkę danych z ostatnich 90 dni dla zakładu w Katowicach w formacie IDoc lub CSV.",
+      "deadline": "28 kwietnia",
+      "keywords": ["próbka", "90 dni", "Katowice", "IDoc", "CSV"]
+    }
+  ],
+  "gold_risks": [
+    {
+      "id": "R1",
+      "text": "Twardy sufit budżetowy 380 tys. PLN netto w roku 1 (i 45 tys. PLN/rok utrzymania): przekroczenie kwoty kieruje wniosek z powrotem na komitet inwestycyjny i odkłada projekt na kolejny rok.",
+      "keywords": ["380 tysięcy", "45 tysięcy", "komitet inwestycyjny", "budżet"]
+    },
+    {
+      "id": "R2",
+      "text": "Ograniczenia legacy SAP ECC 6.0: brak REST API, zakaz odpytywania bazy w godzinach dziennych (tylko nocne okno 01:00–04:00 po IDoc/SFTP i maks. 5 MB godzinny plik CSV), brak API ze skanerów SAP WM oraz wymóg stałych IP i szyfrowania PGP.",
+      "keywords": ["SAP ECC 6.0", "brak REST API", "01:00", "04:00", "SFTP", "PGP", "allowlista"]
+    },
+    {
+      "id": "R3",
+      "text": "Wymóg rezydencji danych wyłącznie w EOG/UE ze strony IOD PolMet SA — brak dokumentacji DPA i ISO 27001 zablokowałby akceptację chmury.",
+      "keywords": ["RODO", "EOG", "UE", "IOD", "DPA", "ISO 27001"]
+    },
+    {
+      "id": "R4",
+      "text": "Napięty harmonogram przed szczytem Q4 (PoC do 15 maja, umowa do 30 maja, go-live 1 października) — opóźnienie w podpisaniu NDA (23 kwietnia) lub eksporcie próbki danych (28 kwietnia) zagrozi terminowi PoC.",
+      "keywords": ["15 maja", "30 maja", "1 października", "NDA", "próbka"]
+    }
+  ],
+  "role_gold": {
+    "preset-sales": {
+      "must_surface": [
+        "Budżet klienta: twardy limit 380 tys. PLN netto w 1. roku (wdrożenie + licencje) i 45 tys. PLN/rok utrzymania — przekroczenie powoduje cofnięcie projektu na komitet inwestycyjny na kolejny rok",
+        "Kluczowe kamienie milowe kontraktu: NDA do 23 kwietnia, oferta do 22 kwietnia, koniec 4-tygodniowego PoC 15 maja, podpisanie umowy 30 maja, go-live 1 października",
+        "Rozwiązanie obu obiekcji klienta: chmura GCP Warszawa z DPA/ISO 27001 zamiast on-premise oraz obniżenie kosztu szkoleń z 35 tys. do 12 tys. PLN przez model Train-the-Trainer",
+        "Ból biznesowy klienta: 6 przestojów linii miesięcznie w 3 zakładach i 12 magazynach przez ręczne planowanie w Excelu"
+      ],
+      "low_priority": [
+        "Techniczne szczegóły formatu IDoc, szyfrowania PGP i maksymalnego rozmiaru pliku 5 MB z SAP MM03",
+        "Brak warstwy SAP Gateway i integracji skanerów z SAP WM"
+      ]
+    },
+    "preset-dev": {
+      "must_surface": [
+        "Legacy SAP ECC 6.0 bez REST API i bez SAP Gateway (brak migracji do S/4HANA przed 2028) — brak możliwości zapytań RFC w godzinach pracy produkcji",
+        "Architektura integracji: nocny batch IDoc/SFTP w oknie 01:00–04:00 plus godzinny plik przyrostowy CSV (maks. 5 MB z ruchami MM03), stałe adresy IP egress w GCP Warszawa na allowliście VPN oraz szyfrowanie PGP",
+        "Środowisko chmurowe w regionie GCP Warszawa (UE) z szyfrowaniem AES-256 zamiast on-premise Kubernetes",
+        "Zadanie techniczne: specyfikacja konektora SFTP/IDoc i lista stałych IP dla Marka Lisa do 24 kwietnia; w PoC ręczna anonimizowana próbka 90 dni zamiast produkcyjnego VPN"
+      ],
+      "low_priority": [
+        "Negocjacja ceny szkoleń Train-the-Trainer (12 tys. zamiast 35 tys. PLN) i procedura komitetu inwestycyjnego",
+        "Termin spotkania przeglądowego oferty handlowej 23 kwietnia"
+      ]
+    },
+    "preset-pm": {
+      "must_surface": [
+        "Trzy kryteria sukcesu PoC w Katowicach (do zdefiniowania do 24 kwietnia): prognozowanie zapasów stali/granulatu z alertami, portal awizacji dla 20 dostawców oraz raport OTIF",
+        "Kompromis produktowy w Fazie 1: odświeżanie stanów magazynowych co 60 minut (nocny batch + godzinny przyrost) zamiast pełnego real-time — zaakceptowane przez dyrektora klienta",
+        "Wymaganie wielojęzyczności: portal dostawców w języku polskim i angielskim na go-live 1 października (6 kluczowych dostawców z Niemiec i Czech), w PoC wystarczy polski",
+        "Harmonogram wdrożenia: PoC w Katowicach do 15 maja, start pełnego wdrożenia w czerwcu, go-live 1 października"
+      ],
+      "low_priority": [
+        "Szczegóły techniczne kluczy PGP, allowlisty IP i stawek utrzymania klastra on-premise",
+        "Szczegóły umowy NDA i budżetu szkoleń 12 tys. PLN"
+      ]
+    }
+  }
+}

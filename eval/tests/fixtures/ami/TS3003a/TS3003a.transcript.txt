@@ -1,0 +1,4 @@
+0.00 4.50 A: Welcome to the conceptual design review for the new television remote.
+4.80 10.20 B: Our user survey shows customers often lose remotes, so a locator beep button on the base station is high priority.
+10.50 16.00 A: Good idea. We agree to include the locator beep feature and a curved ergonomic rubber case.
+16.40 22.10 C: Marketing Expert will prepare the pricing sensitivity chart before the next meeting, though titanium casing is too expensive.

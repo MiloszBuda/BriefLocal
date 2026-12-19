@@ -1,0 +1,12 @@
+ABSTRACT:
+The team discussed conceptual design features and user feedback for the television remote.
+
+DECISIONS:
+- Include a locator beep feature to help customers find lost remotes.
+- Use a curved ergonomic rubber case instead of titanium casing.
+
+ACTIONS:
+- Marketing Expert will prepare the pricing sensitivity chart before the next meeting.
+
+PROBLEMS:
+- Titanium casing exceeds the target budget and cannot be used.

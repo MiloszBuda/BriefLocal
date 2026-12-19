@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:03.000 --> 00:00:26.400
+<v Dominik Kowal>Cześć wszystkim, zaczynamy blameless postmortem po piątkowym incydencie SEV-1 na produkcji — czyli 47-minutowym downtime naszego Checkout API między 18:12 a 18:59 CET w piątek 15 maja. Przejdziemy przez timeline, root cause, wpływ biznesowy na SLA oraz konkretne action itemy, żeby to się nie powtórzyło.</v>
+
+00:00:27.200 --> 00:00:54.800
+<v Marta Górska>Przedstawię najpierw dokładny timeline z PagerDuty i Datadoga. O 18:04 poszedł deploy release'u `checkout-service v4.18.2` z nową migracją bazy PostgreSQL dla tabeli `payment_intents`. O 18:12 alerty zaczęły krzyczeć, bo error rate 503 skoczył z 0.02% do 94%, a latency p99 przekroczyło 15 sekund. On-call SRE dołączył do war roomu o 18:17.</v>
+
+00:00:55.500 --> 00:01:24.100
+<v Marta Górska>O 18:29 zauważyliśmy wysycenie wszystkich 200 połączeń w PgBouncerze i lawinę zapytań czekających na lock tabeli `payment_intents`. O 18:41 zrobiliśmy rollback `checkout-service` do `v4.18.1`, ale to nie pomogło od razu, bo wiszące query nadal trzymały connection pool. Dopiero po ręcznym ubićiu zapytań przez `pg_terminate_backend` i restarcie puli PgBouncera o 18:54 ruch zaczął wracać, a pełne recovery potwierdziliśmy o 18:59.</v>
+
+00:01:25.000 --> 00:01:55.300
+<v Rafał Nowakowski>Od strony root cause mamy tu klasyczne nałożenie się dwóch błędów. Pierwszy: migracja Flyway `V214__add_merchant_lookup_idx.sql` dodała indeks na tabeli `payment_intents` mającej 48 milionów wierszy bez klauzuli `CONCURRENTLY`, co założyło wyłącznego locka na zapisy na prawie 20 minut. Drugi błąd: PgBouncer na produkcji miał źle skonfigurowany `query_wait_timeout` na 0, czyli nieskończoność, zamiast 10 sekund — więc wszystkie pody checkoutu zakolejkowały się i zabiły całą pulę połączeń, nawet dla endpointów read-only.</v>
+
+00:01:56.100 --> 00:02:19.000
+<v Dominik Kowal>Dlaczego tego nie złapał nasz CI/CD pipeline ani testy na stagingu? Na stagingu migracja przecież przeszła w ułamku sekundy.</v>
+
+00:02:19.800 --> 00:02:44.500
+<v Rafał Nowakowski>Bo na stagingu tabela `payment_intents` ma tylko 12 tysięcy wierszy, więc `CREATE INDEX` bez `CONCURRENTLY` wykonał się w 40 milisekund i nikt nie zauważył locka. A w naszym CI nie mamy jeszcze lintera migracji SQL, takiego jak Squawk czy Strong Migrations, który automatycznie zablokowałby brak `CONCURRENTLY` na dużej tabeli.</v>
+
+00:02:45.300 --> 00:03:15.200
+<v Ewa Jabłońska>Przejdźmy teraz do wpływu biznesowego, bo to jest krytyczne z punktu widzenia zarządu. Przez te 47 minut downtime nasza miesięczna dostępność Checkout API w maju spadła do 99.89%. W umowach z klientami Tier-1 Enterprise mamy gwarantowane miesięczne SLA na poziomie 99.95%. Naruszenie progu 99.95% automatycznie uruchamia klauzulę 10% kredytu na fakturze miesięcznej dla trzech największych klientów, w tym NordBank i Globex.</v>
+
+00:03:16.000 --> 00:03:36.400
+<v Ewa Jabłońska>Według szybkiej kalkulacji z działu finansów sama kara umowna SLA wyniesie około 38 tysięcy dolarów, plus szacujemy około 110 tysięcy dolarów utraconego GMV w trakcie piątkowego szczytu zakupowego. Zarząd zapyta na wtorkowym spotkaniu o konkretny plan gwarancji, że podobne wdrożenie w piątek po południu nigdy więcej się nie powtórzy.</v>
+
+00:03:37.200 --> 00:04:06.900
+<v Michał Bąk>Potwierdzam, od strony sprzedaży sytuacja jest naprawdę napięta. CTO NordBanku napisał do mnie maila w piątek o 19:30 z żądaniem oficjalnego raportu RCA w ciągu 48 godzin roboczych — czyli najpóźniej do wtorku 19 maja do końca dnia. A Globex jest właśnie w trakcie negocjacji rocznego odnowienia wartego 280 tysięcy dolarów ARR, więc brak proaktywnej i wiarygodnej komunikacji grozi nam realnym churnem albo wymuszeniem rabatu.</v>
+
+00:04:07.800 --> 00:04:29.500
+<v Dominik Kowal>Okej, zamieńmy wnioski z incydentu w twarde decyzje procesowe i techniczne. Po pierwsze — polityka wdrożeń. Od dzisiaj wprowadzamy bezwzględny freeze na produkcyjne migracje bazodanowe i non-emergency deploye w piątki po 13:00 CET. Wyjątkiem są wyłącznie hotfixy SEV-1 zatwierdzone przez VP Engineering lub Lead SRE.</v>
+
+00:04:30.200 --> 00:04:51.600
+<v Ewa Jabłońska>Pełne poparcie ze strony zarządu — piątkowy deploy o 18:04 tuż przed weekendowym szczytem płatności to był błąd procesowy, który musimy zamknąć na poziomie bramki w CI/CD, nie tylko na słowo honoru.</v>
+
+00:04:52.400 --> 00:05:19.000
+<v Marta Górska>Dokładnie, mogę zablokować deploye produkcyjne w GitHub Actions w piątki po 13:00 CET z opcją ręcznego override przez SRE. Dodatkowo jeszcze w piątek w nocy wdrożyliśmy tymczasowy hotfix ustawiający `query_wait_timeout = 10s` w PgBouncerze, ale musimy to sformalizować w Terraformie, rozdzielić osobne pule połączeń dla ruchu read-only i write oraz dodać alert na >75% wysycenia puli PgBouncera w Datadogu.</v>
+
+00:05:19.800 --> 00:05:44.200
+<v Rafał Nowakowski>Jeśli chodzi o migracje SQL, podejmujemy drugą decyzję: dodajemy linter Squawk jako obowiązkowy check w GitHub Actions blokujący PR-y z operacjami zakładającymi `ACCESS EXCLUSIVE LOCK` (jak `CREATE INDEX` bez `CONCURRENTLY` lub `ALTER TABLE` z domyślną wartością). Dodatkowo każda migracja na tabelach powyżej 1 miliona wierszy będzie wymagała code review od DBA lub Staff Engineera oraz zanonimizowanego testu na bazie `perf-staging` z 10 milionami wierszy.</v>
+
+00:05:45.000 --> 00:06:06.500
+<v Dominik Kowal>Bardzo konkretnie. Zapisuję obie decyzje techniczne: twarda blokada piątkowych deployów po 13:00 w GitHub Actions oraz obowiązkowy linter Squawk + review migracji na dużych tabelach i separacja pul PgBouncer read/write.</v>
+
+00:06:07.300 --> 00:06:32.800
+<v Michał Bąk>Wracając do klientów: co mogę dokładnie zakomunikować NordBankowi i Globexowi? Jeśli pokażemy im nie tylko opis błędu, ale konkretne zabezpieczenia wdrożone w CI/CD plus proaktywne przyznanie kredytu SLA bez czekania na ich reklamację, mamy szansę zamienić kryzys w budowanie zaufania.</v>
+
+00:06:33.600 --> 00:06:58.400
+<v Ewa Jabłońska>Zgadzam się z takim podejściem. Zatwierdzam decyzję biznesową: proaktywnie przyznajemy 10% kredytu SLA (łącznie ~38 tysięcy dolarów) wszystkim trzem dotkniętym klientom Tier-1 Enterprise bez konieczności składania przez nich formalnych wniosków reklamacyjnych, a dla Globexu dodatkowo oferujemy dedykowany technical briefing z naszym VP Engineering przed podpisaniem odnowienia.</v>
+
+00:06:59.200 --> 00:07:22.000
+<v Dominik Kowal>Świetna decyzja, Ewa. Przejdźmy teraz przez listę action itemów, właścicieli i dokładne terminy. Rafał, na kiedy dowieziesz linter Squawk w GitHub Actions i zaktualizujesz runbook bezpiecznych migracji PostgreSQL?</v>
+
+00:07:22.800 --> 00:07:43.500
+<v Rafał Nowakowski>Linter Squawk w CI i checklistę migracji wrzucę do środy 20 maja. Dodatkowo do 26 maja przygotuję skrypt okresowego seedowania bazy `perf-staging` zanonimizowanymi 10 milionami wierszy tabeli `payment_intents`.</v>
+
+00:07:44.300 --> 00:08:06.000
+<v Marta Górska>Ja do wtorku 19 maja sformalizuję `query_wait_timeout = 10s` w Terraformie, włączę blokadę piątkowych deployów po 13:00 CET w GitHub Actions i dodam alert w Datadogu na 75% wykorzystania puli PgBouncera. Rozdzielenie osobnych pul read-only i write w PgBouncerze dowiozę na produkcję do piątku 22 maja — oczywiście przed południem.</v>
+
+00:08:06.800 --> 00:08:28.400
+<v Dominik Kowal>Doceniam ten dopisek „przed południem”! Co z raportem RCA dla klientów? Ja przygotuję techniczną wersję Customer-Facing RCA do jutra, czyli poniedziałku 18 maja do 15:00, i przekażę ją Michałowi i Ewie do zatwierdzenia.</v>
+
+00:08:29.200 --> 00:08:50.600
+<v Michał Bąk>Super. Jak dostanę zatwierdzony RCA w poniedziałek, to we wtorek 19 maja rano wyślę raport wraz z informacją o proaktywnym kredycie SLA do CTO NordBanku, Globexu i trzeciego klienta Tier-1, oraz umówię technical briefing dla Globexu na czwartek 21 maja.</v>
+
+00:08:51.400 --> 00:09:12.000
+<v Ewa Jabłońska>A ja przedstawię podsumowanie incydentu, koszt 38 tysięcy dolarów kredytów SLA oraz wdrożone zabezpieczenia na wtorkowym spotkaniu zarządu 19 maja, oraz zatwierdzę z finansami wystawienie not kredytowych do 25 maja.</v>
+
+00:09:12.800 --> 00:09:24.500
+<v Dominik Kowal>Mamy pełen obraz, jasne decyzje i właścicieli. Wrzucam notatkę z postmortem do Confluence i zamykamy call. Dzięki wszystkim za świetną, rzeczową analizę.</v>

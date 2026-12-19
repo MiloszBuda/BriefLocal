@@ -1,0 +1,43 @@
+{
+  "meeting_id": "IS1001b",
+  "title": "AMI Functional Design Review — IS1001b",
+  "utterances": [
+    {
+      "speaker": "PM",
+      "start": 0.0,
+      "end": 5.2,
+      "text": "Our target market is young users under thirty-five, with a retail selling price of twenty-five euros."
+    },
+    {
+      "speaker": "UI",
+      "start": 5.8,
+      "end": 12.1,
+      "text": "I recommend a scroll wheel and kinetic battery instead of disposable batteries, though kinetic chargers have supply delay risks."
+    },
+    {
+      "speaker": "PM",
+      "start": 12.6,
+      "end": 18.0,
+      "text": "Let's adopt the scroll wheel and standard rechargeable battery, and UI will sketch the interface mockup by Tuesday."
+    }
+  ],
+  "decisions": [
+    "Adopt a scroll wheel interface and a standard rechargeable battery for the twenty-five euro target retail price."
+  ],
+  "actions": [
+    "User Interface Designer will sketch the scroll wheel interface mockup by Tuesday."
+  ],
+  "problems": [
+    "Kinetic battery components carry supplier lead-time delay risks."
+  ],
+  "glossary_terms": [
+    {
+      "term": "PM",
+      "expansion": "Project Manager"
+    },
+    {
+      "term": "UI",
+      "expansion": "User Interface Designer"
+    }
+  ]
+}

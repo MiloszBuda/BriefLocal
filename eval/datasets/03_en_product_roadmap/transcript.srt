@@ -1,0 +1,103 @@
+1
+00:00:02,000 --> 00:00:24,500
+Rachel Bennett: Good morning everyone. This is our Q3 Product Roadmap Prioritization session. We need to lock the Q3 engineering commitments before Monday's board update, especially given our net-new ARR target of 1.8 million dollars for the quarter.
+
+2
+00:00:25,200 --> 00:00:48,000
+Marcus Vance: Thanks Rachel. From the executive side, the board is watching two numbers closely: hitting 1.8 million in net-new ARR and keeping net revenue retention above 112 percent. We currently have 420 thousand dollars in enterprise renewals up in Q3 that are flagged as at-risk.
+
+3
+00:00:49,100 --> 00:01:15,400
+Elena Morales: I want to jump right in on those at-risk renewals. Northstar Logistics at 240 thousand ARR and Apex Retail at 180 thousand ARR both told their account executives last week that they will not renew without SAML SSO with SCIM provisioning and automated audit log export. Their security teams rejected our manual CSV export during their annual SOC 2 review.
+
+4
+00:01:16,200 --> 00:01:41,000
+Rachel Bennett: That matches what we saw in our customer advisory board interviews. Enterprise identity and compliance came up in seven out of ten interviews. On the other hand, we also had the Custom BI Report Builder on our tentative Q3 plan, which engineering estimated at nine weeks for two full-stack squads.
+
+5
+00:01:42,000 --> 00:02:07,500
+Daniel Cho: Let me give the engineering reality check here. We have capacity for roughly 14 squad-weeks of new product work in Q3 after accounting for platform stability and mobile maintenance. If we commit to SAML SSO plus SCIM and automated audit log export, that is 7 squad-weeks. We simply cannot also deliver the Custom BI Report Builder in Q3.
+
+6
+00:02:08,300 --> 00:02:32,000
+Elena Morales: Wait—what about the three mid-market prospects asking for custom dashboards? Specifically BluePeak Health and Veridian Supply, worth about 160 thousand ARR combined. If we drop the BI builder completely, Sales is going to get pushback during late-stage demos.
+
+7
+00:02:33,000 --> 00:02:58,800
+Rachel Bennett: I checked the CRM notes for BluePeak and Veridian yesterday. Neither of them actually needs a drag-and-drop BI builder on day one—they want five pre-built executive KPI templates and scheduled PDF or Looker Studio connector exports. Daniel, how big is a lightweight KPI template pack plus webhook/BigQuery export compared to a full BI builder?
+
+8
+00:02:59,600 --> 00:03:20,400
+Daniel Cho: Much smaller. Five curated KPI templates with scheduled weekly PDF delivery and a read-only BigQuery export view is about 4 squad-weeks total. That leaves us 3 squad-weeks for our AI Smart Alerts beta or tech debt buffer.
+
+9
+00:03:21,200 --> 00:03:45,000
+Marcus Vance: Look at the economics: protecting 420 thousand dollars of guaranteed enterprise renewals plus unblocking 650 thousand dollars in enterprise pipeline that requires SSO and SCIM is a no-brainer over a nine-week custom BI builder. Let's cut the Custom BI Report Builder from Q3 and move it to Q4 discovery.
+
+10
+00:03:45,800 --> 00:04:08,500
+Rachel Bennett: Agreed. Let's record that decision formally: we are cutting the Custom BI Report Builder from the Q3 roadmap and replacing it with the lightweight Executive KPI Template Pack and scheduled PDF plus BigQuery export, while making SAML SSO, SCIM provisioning, and automated audit log export our P0 enterprise deliverables.
+
+11
+00:04:09,300 --> 00:04:31,200
+Elena Morales: That works for Sales, provided we get a realistic delivery date I can put in renewal addendums for Northstar Logistics and Apex Retail. Northstar's renewal date is September 15, and their CISO needs at least two weeks to test SCIM in their Okta sandbox before signing.
+
+12
+00:04:32,000 --> 00:04:55,600
+Daniel Cho: If we start sprint one on July 6, we can ship SAML SSO and automated audit log export to beta by August 14, and Okta plus Azure AD SCIM provisioning by August 28. That gives Northstar's CISO eighteen days before September 15—tight, but doable if we freeze scope today.
+
+13
+00:04:56,400 --> 00:05:19,000
+Marcus Vance: There is still a schedule risk there. What happens if Okta's app marketplace review delays the SCIM connector by two weeks? We cannot afford to miss Northstar's September 15 renewal because of an external review queue.
+
+14
+00:05:19,800 --> 00:05:44,200
+Daniel Cho: Good catch. Okta Integration Network approval typically takes 10 to 15 business days, which is a real external dependency. To mitigate that, we can provide a direct custom SCIM 2.0 endpoint with bearer-token setup that Northstar can connect immediately in Okta without waiting for marketplace listing, and submit the official OIN listing in parallel.
+
+15
+00:05:45,000 --> 00:06:04,500
+Rachel Bennett: That's smart. Let's make direct SCIM 2.0 support the August 28 commitment and treat the official Okta Integration Network listing as a fast-follow in September.
+
+16
+00:06:05,300 --> 00:06:29,000
+Elena Morales: Perfect, I will notify Northstar Logistics and Apex Retail by Thursday June 25 with the August 14 beta and August 28 SCIM 2.0 milestones, and send them a draft renewal addendum contingent on sandbox sign-off.
+
+17
+00:06:29,800 --> 00:06:54,400
+Marcus Vance: Now let's talk about those remaining 3 squad-weeks. We have the AI Smart Alerts beta on the table, which Marketing wants to announce at our September 22 annual customer summit. On the other hand, Daniel, you flagged earlier that our billing webhook queue is running close to capacity.
+
+18
+00:06:55,200 --> 00:07:21,000
+Daniel Cho: Yes, two things. First, AI Smart Alerts has an open legal and pricing question—we haven't confirmed whether LLM inference costs are included in the Pro tier or sold as a 200-dollar-per-month add-on. Second, if we run at 100 percent feature allocation with zero buffer, any unexpected enterprise security finding during the August beta will slip the KPI template pack.
+
+19
+00:07:21,800 --> 00:07:45,500
+Rachel Bennett: I don't want to announce AI Smart Alerts on stage on September 22 without validated pricing and unit economics. What if we dedicate 2 squad-weeks to an invite-only AI Smart Alerts design-partner pilot with five customers—no public GA promise—and keep 1 squad-week as an explicit hardening and security buffer?
+
+20
+00:07:46,300 --> 00:08:08,000
+Marcus Vance: I like that discipline. Let's approve the split: 7 squad-weeks for Enterprise Compliance (SSO, SCIM 2.0, Audit Logs), 4 squad-weeks for Executive KPI Templates plus BigQuery/PDF export, 2 squad-weeks for the invite-only AI Smart Alerts design-partner pilot, and 1 squad-week reserved as hardening buffer.
+
+21
+00:08:08,800 --> 00:08:30,400
+Elena Morales: One commercial angle before we wrap: since we are building Enterprise SSO, SCIM, and automated audit logs, can we gate those exclusively in the Enterprise tier and lift the minimum Enterprise contract value from 36 thousand to 48 thousand dollars per year for new logos starting August 1?
+
+22
+00:08:31,200 --> 00:08:54,000
+Marcus Vance: Let's be careful not to stall Q3 pipeline velocity right when we need 1.8 million net-new ARR. Existing open proposals must keep the 36 thousand floor through September 30, and we can raise the Enterprise minimum to 48 thousand dollars for newly created opportunities starting August 1, pending Finance sign-off.
+
+23
+00:08:54,800 --> 00:09:16,500
+Rachel Bennett: Let's capture the action items clearly. First, I will publish the finalized Q3 roadmap deck and one-pager for the board by Friday June 26 at 3 PM, and coordinate with Legal and Finance on AI Smart Alerts add-on pricing by July 10.
+
+24
+00:09:17,300 --> 00:09:38,000
+Daniel Cho: I will lock technical specifications for SAML SSO, SCIM 2.0, and audit log export by July 1, and share the Okta Integration Network submission checklist with security engineering by July 3.
+
+25
+00:09:38,800 --> 00:09:58,500
+Elena Morales: I will update Northstar and Apex with the August 14 and August 28 milestones by June 25, and send Marcus and Finance the pipeline impact model for the 48 thousand dollar Enterprise floor by June 29.
+
+26
+00:09:59,300 --> 00:10:18,000
+Marcus Vance: And I will review the Enterprise pricing proposal with our CFO by July 2 and present the Q3 roadmap commitments to the board on Monday June 29. Great alignment everyone, thanks!

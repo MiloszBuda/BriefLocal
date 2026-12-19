@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nite:root nite:id="ES2002a.B.words" xmlns:nite="http://nite.sourceforge.net/">
+  <w nite:id="ES2002a.B.words0" starttime="5.40" endtime="5.85">The</w>
+  <w nite:id="ES2002a.B.words1" starttime="5.88" endtime="6.30">speech</w>
+  <w nite:id="ES2002a.B.words2" starttime="6.32" endtime="6.70">chip</w>
+  <w nite:id="ES2002a.B.words3" starttime="6.72" endtime="7.15">adds</w>
+  <w nite:id="ES2002a.B.words4" starttime="7.18" endtime="7.55">four</w>
+  <w nite:id="ES2002a.B.words5" starttime="7.58" endtime="7.95">euros</w>
+  <w nite:id="ES2002a.B.words6" starttime="7.98" endtime="8.25">per</w>
+  <w nite:id="ES2002a.B.words7" starttime="8.28" endtime="8.65">remote</w>
+  <w nite:id="ES2002a.B.words8" starttime="8.65" endtime="8.70" punc="true">,</w>
+  <w nite:id="ES2002a.B.words9" starttime="8.75" endtime="9.00">so</w>
+  <w nite:id="ES2002a.B.words10" starttime="9.02" endtime="9.35">I</w>
+  <w nite:id="ES2002a.B.words11" starttime="9.38" endtime="9.65">will</w>
+  <w nite:id="ES2002a.B.words12" starttime="9.68" endtime="10.20">prototype</w>
+  <w nite:id="ES2002a.B.words13" starttime="10.22" endtime="10.60">rubber</w>
+  <w nite:id="ES2002a.B.words14" starttime="10.62" endtime="11.10">buttons</w>
+  <w nite:id="ES2002a.B.words15" starttime="11.10" endtime="11.15" punc="true">.</w>
+</nite:root>
