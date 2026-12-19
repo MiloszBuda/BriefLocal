@@ -15,22 +15,28 @@ _CODE_CLEAN_RE = re.compile(r"U\d{3,4}", flags=re.IGNORECASE)
 
 
 class RawExtractedFact(BaseModel):
-    """Schema requested from the LLM during per-chunk structured extraction."""
+    """Schema requested from the LLM during per-chunk structured extraction.
+
+    Core grounding fields (``utterance_codes``, ``quote``, ``topic_tags``,
+    ``base_global_importance``) are intentionally required (no default) so Ollama's
+    JSON-schema grammar sampler always forces small local models (e.g. Qwen3 4B) to
+    emit them instead of taking a shorter grammar path.
+    """
 
     fact_type: FactType
     content: str = Field(min_length=1)
+    utterance_codes: list[str] = Field(min_length=1)
+    quote: str
+    topic_tags: list[str]
     owner: str | None = None
     deadline: str | None = None
-    topic_tags: list[str] = Field(default_factory=list)
-    utterance_codes: list[str] = Field(default_factory=list)
-    quote: str = ""
-    base_global_importance: float = Field(default=0.5, ge=0.0, le=1.0)
+    base_global_importance: float = Field(ge=0.0, le=1.0)
 
 
 class ChunkExtractionResponse(BaseModel):
     """Structured JSON envelope returned by the LLM for a single chunk."""
 
-    facts: list[RawExtractedFact] = Field(default_factory=list)
+    facts: list[RawExtractedFact]
 
 
 def format_glossary_for_prompt(glossary: list[GlossaryTerm]) -> str:

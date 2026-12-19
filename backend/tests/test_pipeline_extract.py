@@ -221,6 +221,8 @@ async def test_extractor_filters_invalid_utterance_codes_and_reports_progress() 
                         fact_type="risk",
                         content="Halucynowany fakt bez poprawnego kodu.",
                         utterance_codes=["U888"],  # Must be dropped entirely!
+                        quote="",
+                        topic_tags=[],
                         base_global_importance=0.8,
                     ),
                 ]
@@ -232,6 +234,7 @@ async def test_extractor_filters_invalid_utterance_codes_and_reports_progress() 
                     content="Ryzyko przekroczenia limitu VRAM.",
                     utterance_codes=["U003"],
                     quote="Uwaga na limit VRAM.",
+                    topic_tags=["VRAM"],
                     base_global_importance=0.8,
                 )
             ]
@@ -488,12 +491,18 @@ async def test_role_deep_scan_selects_relevant_chunks_and_dedups_against_base() 
                     fact_type="decision",
                     content="Zatwierdzono udział w targach branżowych.",
                     utterance_codes=["U003"],
+                    quote="",
+                    topic_tags=[],
+                    base_global_importance=0.8,
                 ),
                 # Invalid utterance code -> must be filtered out
                 RawExtractedFact(
                     fact_type="risk",
                     content="Nieprawidłowy kod cytowania.",
                     utterance_codes=["U999"],
+                    quote="",
+                    topic_tags=[],
+                    base_global_importance=0.6,
                 ),
                 # Genuine niche developer fact -> must be kept!
                 RawExtractedFact(
