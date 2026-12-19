@@ -11,13 +11,21 @@ export interface HalftoneDrawOptions {
   overscan?: number;
 }
 
-const BLUR_OVERSCAN_PX = 16;
+const BLUR_OVERSCAN_PX = 10;
+const WARP_X_EXP = 1.26;
+const WARP_Y_EXP = 1.22;
+
+interface AxisSample {
+  pos: number;
+  norm: number;
+  step: number;
+}
 
 /**
  * Renders a delicate micro-halftone circular dot gradient onto a 2D canvas context.
- * Fine dense circles anchor along the bottom-left / left sidebar edge with a gentle
- * organic diagonal wave curve, smoothly scaling down to pinpoint dots and clean open
- * solid space toward the top-right.
+ * Uses a smooth warped spacing distribution that packs crisp dots tighter near the
+ * bottom-left / left origin and smoothly opens up toward the top-right, with a local
+ * cell-spacing radius cap so densely packed dots remain distinct and never bleed together.
  */
 export function drawHalftonePattern(
   ctx: CanvasRenderingContext2D,
@@ -28,9 +36,9 @@ export function drawHalftonePattern(
 ): void {
   if (width <= 0 || height <= 0) return;
 
-  const spacing = options.spacing ?? 6.5;
+  const spacing = options.spacing ?? 6.2;
   const minRadius = options.minRadius ?? 0.35;
-  const maxRadius = options.maxRadius ?? 2.0;
+  const maxRadius = options.maxRadius ?? 1.9;
   const dotAlpha = options.dotAlpha ?? 0.68;
   const overscan = options.overscan ?? 0;
 
@@ -45,21 +53,120 @@ export function drawHalftonePattern(
   ctx.fillStyle = palette.dotColor;
   ctx.beginPath();
 
-  const startCol = Math.floor(-overscan / spacing);
-  const endCol = Math.ceil((width + overscan) / spacing) + 1;
-  const startRow = Math.floor(-overscan / spacing);
-  const endRow = Math.ceil((height + overscan) / spacing) + 1;
-  const offset = spacing * 0.5;
+  const numCols = Math.max(1, Math.ceil(width / spacing));
+  const numRows = Math.max(1, Math.ceil(height / spacing));
+
+  // Warped horizontal samples: u in (0, 1) -> nx = u^1.26 (tighter near left edge)
+  const baseCols: AxisSample[] = new Array(numCols);
+  for (let col = 0; col < numCols; col++) {
+    const u = (col + 0.5) / numCols;
+    const nx = Math.pow(u, WARP_X_EXP);
+    baseCols[col] = { pos: nx * width, norm: nx, step: spacing };
+  }
+  for (let col = 0; col < numCols; col++) {
+    if (numCols === 1) {
+      baseCols[col].step = width;
+    } else if (col === 0) {
+      const firstCellSpan = Math.pow(1 / numCols, WARP_X_EXP) * width;
+      baseCols[col].step = Math.min(firstCellSpan, baseCols[1].pos - baseCols[0].pos);
+    } else if (col === numCols - 1) {
+      baseCols[col].step = baseCols[col].pos - baseCols[col - 1].pos;
+    } else {
+      baseCols[col].step = Math.min(
+        baseCols[col].pos - baseCols[col - 1].pos,
+        baseCols[col + 1].pos - baseCols[col].pos,
+      );
+    }
+  }
+
+  // Warped vertical samples: v in (0, 1) -> ny = 1 - (1 - v)^1.22 (tighter near bottom edge)
+  const baseRows: AxisSample[] = new Array(numRows);
+  for (let row = 0; row < numRows; row++) {
+    const v = (row + 0.5) / numRows;
+    const ny = 1 - Math.pow(1 - v, WARP_Y_EXP);
+    baseRows[row] = { pos: ny * height, norm: ny, step: spacing };
+  }
+  for (let row = 0; row < numRows; row++) {
+    if (numRows === 1) {
+      baseRows[row].step = height;
+    } else if (row === 0) {
+      baseRows[row].step = baseRows[1].pos - baseRows[0].pos;
+    } else if (row === numRows - 1) {
+      const lastCellSpan = Math.pow(1 / numRows, WARP_Y_EXP) * height;
+      baseRows[row].step = Math.min(lastCellSpan, baseRows[row].pos - baseRows[row - 1].pos);
+    } else {
+      baseRows[row].step = Math.min(
+        baseRows[row].pos - baseRows[row - 1].pos,
+        baseRows[row + 1].pos - baseRows[row].pos,
+      );
+    }
+  }
+
+  // Extend into overscan margins using local edge spacing so blurred borders never fade
+  const cols: AxisSample[] = [];
+  if (overscan > 0) {
+    const leftStep = Math.max(1.2, baseCols[0].step);
+    const leftExtras: AxisSample[] = [];
+    for (let x = baseCols[0].pos - leftStep; x >= -overscan - leftStep; x -= leftStep) {
+      leftExtras.push({ pos: x, norm: 0, step: leftStep });
+    }
+    for (let i = leftExtras.length - 1; i >= 0; i--) {
+      cols.push(leftExtras[i]);
+    }
+  }
+  for (let i = 0; i < baseCols.length; i++) {
+    cols.push(baseCols[i]);
+  }
+  if (overscan > 0) {
+    const rightStep = Math.max(1.2, baseCols[numCols - 1].step);
+    for (
+      let x = baseCols[numCols - 1].pos + rightStep;
+      x <= width + overscan + rightStep;
+      x += rightStep
+    ) {
+      cols.push({ pos: x, norm: 1, step: rightStep });
+    }
+  }
+
+  const rows: AxisSample[] = [];
+  if (overscan > 0) {
+    const topStep = Math.max(1.2, baseRows[0].step);
+    const topExtras: AxisSample[] = [];
+    for (let y = baseRows[0].pos - topStep; y >= -overscan - topStep; y -= topStep) {
+      topExtras.push({ pos: y, norm: 0, step: topStep });
+    }
+    for (let i = topExtras.length - 1; i >= 0; i--) {
+      rows.push(topExtras[i]);
+    }
+  }
+  for (let i = 0; i < baseRows.length; i++) {
+    rows.push(baseRows[i]);
+  }
+  if (overscan > 0) {
+    const bottomStep = Math.max(1.2, baseRows[numRows - 1].step);
+    for (
+      let y = baseRows[numRows - 1].pos + bottomStep;
+      y <= height + overscan + bottomStep;
+      y += bottomStep
+    ) {
+      rows.push({ pos: y, norm: 1, step: bottomStep });
+    }
+  }
+
   const radiusSpan = maxRadius - minRadius;
 
-  for (let row = startRow; row < endRow; row++) {
-    const cy = row * spacing + offset;
-    const ny = Math.max(0, Math.min(1, cy / height)); // 0 = top, 1 = bottom
+  for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+    const row = rows[rIdx];
+    const cy = row.pos;
+    const ny = row.norm; // 0 = top, 1 = bottom
+    const dy = row.step;
     const waveY = Math.sin(ny * Math.PI * 1.15 - 0.35) * 0.085;
 
-    for (let col = startCol; col < endCol; col++) {
-      const cx = col * spacing + offset;
-      const nx = Math.max(0, Math.min(1, cx / width)); // 0 = left, 1 = right
+    for (let cIdx = 0; cIdx < cols.length; cIdx++) {
+      const col = cols[cIdx];
+      const cx = col.pos;
+      const nx = col.norm; // 0 = left, 1 = right
+      const dx = col.step;
 
       // Diagonal density field strongest at bottom-left, tapering cleanly to top-right
       const diag = (1 - nx) * 0.68 + ny * 0.56;
@@ -71,7 +178,10 @@ export function drawHalftonePattern(
 
       const t = raw >= 1 ? 1 : raw;
       const eased = Math.pow(t, 1.32);
-      const r = minRadius + eased * radiusSpan;
+      const computedRadius = minRadius + eased * radiusSpan;
+      const localSpacing = Math.min(dx, dy);
+      const r = Math.min(computedRadius, localSpacing * 0.4);
+      if (r <= 0.05) continue;
 
       ctx.moveTo(cx + r, cy);
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -90,12 +200,12 @@ interface HalftoneBackdropProps {
 
 /**
  * Dual-layer continuous micro-halftone backdrop:
- * - Layer 1 (z-0, full viewport): gently softened (blur 1.1px) fine halftone dots behind the
- *   sidebar, paired with the subtle `--sidebar-scrim` veil on `.sidebar-surface`.
+ * - Layer 1 (z-0, full viewport): gently softened (blur 0.6px) fine halftone dots behind the
+ *   sidebar, paired with the light `--sidebar-scrim` veil on `.sidebar-surface`.
  * - Layer 2 (z-[1], clipped to x >= sidebarWidthPx): pixel-synced overscanned copy of the exact
- *   same halftone field with a gentle dot-preserving blur (blur 3px, saturate 0.75) and light
- *   `--canvas-veil` wash — preserving softly visible dots with exact spatial continuity across
- *   the `--sidebar-divider` seam.
+ *   same halftone field with a crisp dot-preserving blur (blur 1.4px, saturate 0.78) and light
+ *   `--canvas-veil` wash — preserving softly visible distinct dots with exact spatial continuity
+ *   across the `--sidebar-divider` seam.
  */
 export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropProps) {
   const sidebarCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -133,9 +243,9 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
           BLUR_OVERSCAN_PX * dpr,
         );
         drawHalftonePattern(sidebarCtx, width, height, palette, {
-          spacing: 6.5,
+          spacing: 6.2,
           minRadius: 0.35,
-          maxRadius: 2.0,
+          maxRadius: 1.9,
           dotAlpha: 0.68,
           overscan: BLUR_OVERSCAN_PX,
         });
@@ -169,7 +279,7 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
 
   return (
     <>
-      {/* Layer 1: Gently blurred fine micro-halftone dots behind sidebar */}
+      {/* Layer 1: Gently softened fine micro-halftone dots behind sidebar */}
       <div
         aria-hidden="true"
         className="fixed inset-0 overflow-hidden pointer-events-none z-0"
@@ -183,7 +293,7 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
             left: `-${BLUR_OVERSCAN_PX}px`,
             width: `calc(100vw + ${BLUR_OVERSCAN_PX * 2}px)`,
             height: `calc(100vh + ${BLUR_OVERSCAN_PX * 2}px)`,
-            filter: 'blur(1.1px)',
+            filter: 'blur(0.6px)',
           }}
         />
       </div>
@@ -205,7 +315,7 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
             left: `-${sidebarWidthPx + BLUR_OVERSCAN_PX}px`,
             width: `calc(100vw + ${BLUR_OVERSCAN_PX * 2}px)`,
             height: `calc(100vh + ${BLUR_OVERSCAN_PX * 2}px)`,
-            filter: 'blur(3px) saturate(0.75)',
+            filter: 'blur(1.4px) saturate(0.78)',
             willChange: 'transform',
           }}
         />

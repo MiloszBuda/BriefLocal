@@ -13,8 +13,8 @@
     --accent: #C43026;
     --accent-rgb: 196, 48, 38;
     --accent-fg: #FFFFFF;
-    --sidebar-scrim: rgba(255, 253, 248, 0.30);
-    --canvas-veil: rgba(255, 253, 248, 0.46);
+    --sidebar-scrim: rgba(255, 253, 248, 0.18);
+    --canvas-veil: rgba(255, 253, 248, 0.42);
 
     /* 100% Opaque Swiss Editorial Matte Surfaces (Light) */
     --surface: #FFFFFF;

@@ -312,9 +312,9 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
     const height = 84;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const drawOpts = {
-      spacing: 3.2,
+      spacing: 3.1,
       minRadius: 0.2,
-      maxRadius: 1.0,
+      maxRadius: 0.95,
       dotAlpha: 0.68,
     };
 
@@ -369,7 +369,7 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
           ref={previewCanvasRef}
           aria-hidden="true"
           className="absolute inset-0 w-full h-full block pointer-events-none"
-          style={{ filter: 'blur(0.5px)' }}
+          style={{ filter: 'blur(0.35px)' }}
         />
         <div className="absolute inset-0 flex">
           {/* Left: softly blurred sidebar strip with subtle soothing scrim + frosted mini pills */}
@@ -419,7 +419,7 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
               style={{
                 left: '-47%',
                 width: '147%',
-                filter: 'blur(1.6px) saturate(0.75)',
+                filter: 'blur(0.9px) saturate(0.78)',
               }}
             />
             <div
