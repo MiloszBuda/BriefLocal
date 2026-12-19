@@ -314,7 +314,7 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
     const drawOpts = {
       spacing: 2.6,
       minRadius: 0.18,
-      maxRadius: 0.85,
+      maxRadius: 0.9,
       dotAlpha: palette.mode === 'light' ? 0.92 : 0.68,
     };
 

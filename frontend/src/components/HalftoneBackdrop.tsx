@@ -38,7 +38,7 @@ export function drawHalftonePattern(
 
   const spacing = options.spacing ?? 5.0;
   const minRadius = options.minRadius ?? 0.32;
-  const maxRadius = options.maxRadius ?? 1.75;
+  const maxRadius = options.maxRadius ?? 1.85;
   const dotAlpha = options.dotAlpha ?? (palette.mode === 'light' ? 0.92 : 0.68);
   const overscan = options.overscan ?? 0;
 
@@ -168,16 +168,16 @@ export function drawHalftonePattern(
       const nx = col.norm; // 0 = left, 1 = right
       const dx = col.step;
 
-      // Left/bottom-left anchored density field sweeping visibly across the main workspace
-      const horizFalloff = Math.max(0, 1 - nx * 1.18);
-      const vertFalloff = Math.max(0, 1 - nx * 0.92);
+      // Left/bottom-left anchored density field sweeping richly across the center of the main workspace
+      const horizFalloff = Math.max(0, 1 - nx * 0.92);
+      const vertFalloff = Math.max(0, 1 - nx * 0.65);
       const leftEdgeBoost = Math.pow(Math.max(0, 1 - nx * 2.2), 1.6) * 0.08;
       const raw =
         (horizFalloff * 0.62 + ny * vertFalloff * 0.48 + waveY + leftEdgeBoost - 0.09) / 1.05;
       if (raw <= 0.025) continue;
 
       const t = raw >= 1 ? 1 : raw;
-      const eased = Math.pow(t, 1.12);
+      const eased = Math.pow(t, 0.95);
       const computedRadius = minRadius + eased * radiusSpan;
       const localSpacing = Math.min(dx, dy);
       const r = Math.min(computedRadius, localSpacing * 0.42);
@@ -245,7 +245,7 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
         drawHalftonePattern(sidebarCtx, width, height, palette, {
           spacing: 5.0,
           minRadius: 0.32,
-          maxRadius: 1.75,
+          maxRadius: 1.85,
           dotAlpha: palette.mode === 'light' ? 0.92 : 0.68,
           overscan: BLUR_OVERSCAN_PX,
         });
