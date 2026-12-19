@@ -31,15 +31,15 @@ export function drawHalftonePattern(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
-  palette: Pick<HalftonePalette, 'base' | 'dotColor'>,
+  palette: Pick<HalftonePalette, 'base' | 'dotColor'> & { mode?: HalftonePalette['mode'] },
   options: HalftoneDrawOptions = {},
 ): void {
   if (width <= 0 || height <= 0) return;
 
   const spacing = options.spacing ?? 5.0;
-  const minRadius = options.minRadius ?? 0.3;
-  const maxRadius = options.maxRadius ?? 1.65;
-  const dotAlpha = options.dotAlpha ?? 0.68;
+  const minRadius = options.minRadius ?? 0.32;
+  const maxRadius = options.maxRadius ?? 1.75;
+  const dotAlpha = options.dotAlpha ?? (palette.mode === 'light' ? 0.92 : 0.68);
   const overscan = options.overscan ?? 0;
 
   ctx.save();
@@ -168,20 +168,19 @@ export function drawHalftonePattern(
       const nx = col.norm; // 0 = left, 1 = right
       const dx = col.step;
 
-      // Left/bottom-left anchored density field with steep horizontal falloff past the sidebar
-      const horizFalloff = Math.max(0, 1 - nx * 1.85);
-      const vertFalloff = Math.max(0, 1 - nx * 1.45);
-      const leftEdgeBoost = Math.pow(Math.max(0, 1 - nx * 2.8), 1.8) * 0.08;
-      const field = horizFalloff * 0.66 + ny * vertFalloff * 0.44 + waveY + leftEdgeBoost;
-
-      const raw = (field - 0.085) / 1.12;
+      // Left/bottom-left anchored density field sweeping visibly across the main workspace
+      const horizFalloff = Math.max(0, 1 - nx * 1.18);
+      const vertFalloff = Math.max(0, 1 - nx * 0.92);
+      const leftEdgeBoost = Math.pow(Math.max(0, 1 - nx * 2.2), 1.6) * 0.08;
+      const raw =
+        (horizFalloff * 0.62 + ny * vertFalloff * 0.48 + waveY + leftEdgeBoost - 0.09) / 1.05;
       if (raw <= 0.025) continue;
 
       const t = raw >= 1 ? 1 : raw;
-      const eased = Math.pow(t, 1.32);
+      const eased = Math.pow(t, 1.12);
       const computedRadius = minRadius + eased * radiusSpan;
       const localSpacing = Math.min(dx, dy);
-      const r = Math.min(computedRadius, localSpacing * 0.4);
+      const r = Math.min(computedRadius, localSpacing * 0.42);
       if (r <= 0.05) continue;
 
       ctx.moveTo(cx + r, cy);
@@ -204,8 +203,8 @@ interface HalftoneBackdropProps {
  * - Layer 1 (z-0, full viewport): gently softened (blur 0.6px) fine halftone dots behind the
  *   sidebar, paired with the light `--sidebar-scrim` veil on `.sidebar-surface`.
  * - Layer 2 (z-[1], clipped to x >= sidebarWidthPx): pixel-synced overscanned copy of the exact
- *   same halftone field with a crisp dot-preserving blur (blur 2.1px, saturate 0.76) and light
- *   `--canvas-veil` wash — preserving softly visible distinct dots with exact spatial continuity
+ *   same halftone field with a crisp dot-preserving blur (blur 2.1px, saturate 0.95 light / 0.76 dark)
+ *   and light `--canvas-veil` wash — preserving softly visible distinct dots with exact spatial continuity
  *   across the `--sidebar-divider` seam.
  */
 export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropProps) {
@@ -245,9 +244,9 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
         );
         drawHalftonePattern(sidebarCtx, width, height, palette, {
           spacing: 5.0,
-          minRadius: 0.3,
-          maxRadius: 1.65,
-          dotAlpha: 0.68,
+          minRadius: 0.32,
+          maxRadius: 1.75,
+          dotAlpha: palette.mode === 'light' ? 0.92 : 0.68,
           overscan: BLUR_OVERSCAN_PX,
         });
       }
@@ -316,7 +315,10 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
             left: `-${sidebarWidthPx + BLUR_OVERSCAN_PX}px`,
             width: `calc(100vw + ${BLUR_OVERSCAN_PX * 2}px)`,
             height: `calc(100vh + ${BLUR_OVERSCAN_PX * 2}px)`,
-            filter: 'blur(2.1px) saturate(0.76)',
+            filter:
+              palette.mode === 'light'
+                ? 'blur(2.1px) saturate(0.95)'
+                : 'blur(2.1px) saturate(0.76)',
             willChange: 'transform',
           }}
         />

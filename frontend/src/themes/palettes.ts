@@ -22,7 +22,7 @@ export interface HalftonePalette {
   accentRgb: string;
   /** Light translucent base wash (18% light / 15% dark) over the gently softened sidebar halftone */
   sidebarScrim: string;
-  /** Light translucent base wash (28%) over the dot-preserving blurred main workspace */
+  /** Light translucent base wash (18% light / 28% dark) over the dot-preserving blurred main workspace */
   canvasVeil: string;
 }
 
@@ -50,7 +50,7 @@ export const LIGHT_PALETTES: HalftonePalette[] = [
     accent: '#C43026',
     accentRgb: '196, 48, 38',
     sidebarScrim: 'rgba(255, 253, 248, 0.18)',
-    canvasVeil: 'rgba(255, 253, 248, 0.28)',
+    canvasVeil: 'rgba(255, 253, 248, 0.18)',
   },
   {
     id: 'silver-crimson',
@@ -62,7 +62,7 @@ export const LIGHT_PALETTES: HalftonePalette[] = [
     accent: '#E11D48',
     accentRgb: '225, 29, 72',
     sidebarScrim: 'rgba(236, 238, 242, 0.18)',
-    canvasVeil: 'rgba(236, 238, 242, 0.28)',
+    canvasVeil: 'rgba(236, 238, 242, 0.18)',
   },
   {
     id: 'ice-teal',
@@ -74,7 +74,7 @@ export const LIGHT_PALETTES: HalftonePalette[] = [
     accent: '#1A535C',
     accentRgb: '26, 83, 92',
     sidebarScrim: 'rgba(240, 248, 248, 0.18)',
-    canvasVeil: 'rgba(240, 248, 248, 0.28)',
+    canvasVeil: 'rgba(240, 248, 248, 0.18)',
   },
   {
     id: 'sand-olive',
@@ -86,7 +86,7 @@ export const LIGHT_PALETTES: HalftonePalette[] = [
     accent: '#4D6222',
     accentRgb: '77, 98, 34',
     sidebarScrim: 'rgba(250, 248, 238, 0.18)',
-    canvasVeil: 'rgba(250, 248, 238, 0.28)',
+    canvasVeil: 'rgba(250, 248, 238, 0.18)',
   },
 ];
 

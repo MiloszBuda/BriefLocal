@@ -315,7 +315,7 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
       spacing: 2.6,
       minRadius: 0.18,
       maxRadius: 0.85,
-      dotAlpha: 0.68,
+      dotAlpha: palette.mode === 'light' ? 0.92 : 0.68,
     };
 
     const canvas = previewCanvasRef.current;
@@ -419,7 +419,9 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
               style={{
                 left: '-47%',
                 width: '147%',
-                filter: 'blur(1.2px) saturate(0.76)',
+                filter: isLight
+                  ? 'blur(1.2px) saturate(0.95)'
+                  : 'blur(1.2px) saturate(0.76)',
               }}
             />
             <div
