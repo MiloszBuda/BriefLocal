@@ -20,13 +20,16 @@ from backend.app.asr.whisper_provider import FasterWhisperProvider
 from backend.app.config import Settings, get_settings
 from backend.app.db.database import Database
 from backend.app.db.repositories import (
+    AppSettingsRepository,
     GlossaryRepository,
     MeetingRepository,
     MinutesRunRepository,
     RoleRepository,
 )
+from backend.app.hardware import detect_hardware
 from backend.app.llm.client import LLMClient
 from backend.app.llm.ollama_client import OllamaClient
+from backend.app.models.schemas import DetectedHardware
 
 _LOOPBACK_ORIGIN_REGEX = (
     r"^(?:https?://(?:127\.0\.0\.1|\[::1\]|(?:[a-zA-Z0-9-]+\.)*localhost)(?::\d+)?|"
@@ -35,10 +38,23 @@ _LOOPBACK_ORIGIN_REGEX = (
 _DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
-def _build_orchestrator(db: Database, llm: LLMClient, settings: Settings) -> object:
+def _build_orchestrator(
+    db: Database,
+    llm: LLMClient,
+    settings: Settings,
+    *,
+    detected_hardware: DetectedHardware | None = None,
+    app_settings: AppSettingsRepository | None = None,
+) -> object:
     from backend.app.pipeline.orchestrator import PipelineOrchestrator
 
-    return PipelineOrchestrator(db=db, llm=llm, settings=settings)
+    return PipelineOrchestrator(
+        db=db,
+        llm=llm,
+        settings=settings,
+        detected_hardware=detected_hardware,
+        app_settings=app_settings,
+    )
 
 
 def create_app(
@@ -46,6 +62,7 @@ def create_app(
     llm_client: LLMClient | None = None,
     asr_provider: ASRProvider | None = None,
     *,
+    detected_hardware: DetectedHardware | None = None,
     frontend_dist: Path | None = None,
     init_db_on_create: bool = True,
 ) -> FastAPI:
@@ -97,7 +114,17 @@ def create_app(
     if init_db_on_create:
         db.init_db(seed_presets=True)
 
-    orchestrator = _build_orchestrator(db, resolved_llm, resolved_settings)
+    resolved_hardware = (
+        detected_hardware if detected_hardware is not None else detect_hardware()
+    )
+    app_settings_repo = AppSettingsRepository(db)
+    orchestrator = _build_orchestrator(
+        db,
+        resolved_llm,
+        resolved_settings,
+        detected_hardware=resolved_hardware,
+        app_settings=app_settings_repo,
+    )
     job_manager = JobManager(orchestrator=orchestrator)  # type: ignore[arg-type]
 
     @asynccontextmanager
@@ -144,6 +171,8 @@ def create_app(
     app.state.glossary_repo = GlossaryRepository(db)
     app.state.meeting_repo = MeetingRepository(db)
     app.state.run_repo = MinutesRunRepository(db)
+    app.state.app_settings_repo = app_settings_repo
+    app.state.detected_hardware = resolved_hardware
 
     # REST + SSE API routes under /api/*
     app.include_router(api_router)

@@ -33,6 +33,7 @@ from backend.app.asr.provider import (
 )
 from backend.app.config import ASR_PROFILES, MODEL_PROFILES, Settings
 from backend.app.db.repositories import (
+    AppSettingsRepository,
     GlossaryRepository,
     MeetingRepository,
     MinutesRunRepository,
@@ -45,6 +46,12 @@ from backend.app.exporters import (
     export_transcript_txt,
     export_transcript_vtt,
 )
+from backend.app.hardware import (
+    HARDWARE_OVERRIDE_SETTING_KEY,
+    VALID_HARDWARE_OVERRIDES,
+    build_hardware_status,
+    detect_hardware,
+)
 from backend.app.llm.client import LLMClient, LLMError
 from backend.app.models.schemas import (
     ASRDownloadRequest,
@@ -52,10 +59,14 @@ from backend.app.models.schemas import (
     ASRProfileId,
     ASRStatusResponse,
     BulletItem,
+    DetectedHardware,
     GenerateMinutesRequest,
     GlossaryTerm,
     GlossaryTermCreate,
     GlossaryTermUpdate,
+    HardwareOverride,
+    HardwareStatusResponse,
+    HardwareUpdateRequest,
     HealthResponse,
     MeetingDetail,
     MeetingSummary,
@@ -116,6 +127,22 @@ def _get_orchestrator(request: Request) -> Any:
 
 def _get_asr(request: Request) -> ASRProvider:
     return request.app.state.asr
+
+
+def _get_app_settings_repo(request: Request) -> AppSettingsRepository:
+    return request.app.state.app_settings_repo
+
+
+def _get_detected_hardware(request: Request) -> DetectedHardware:
+    return request.app.state.detected_hardware
+
+
+def _resolve_hardware_override(request: Request) -> HardwareOverride:
+    persisted = _get_app_settings_repo(request).get(HARDWARE_OVERRIDE_SETTING_KEY)
+    if persisted in VALID_HARDWARE_OVERRIDES:
+        return persisted  # type: ignore[return-value]
+    fallback = _get_settings(request).hardware_override
+    return fallback if fallback in VALID_HARDWARE_OVERRIDES else "auto"
 
 
 def _parse_adhoc_glossary(raw: str | None) -> list[GlossaryTermCreate]:
@@ -302,6 +329,39 @@ async def get_models_config(request: Request) -> ModelsConfigResponse:
         installed_models=installed_models,
         embedding_model=settings.embedding_model,
     )
+
+
+# ---------------------------------------------------------------------------
+# Hardware Detection & Adaptive Performance Profile
+# ---------------------------------------------------------------------------
+
+
+@router.get("/hardware", response_model=HardwareStatusResponse)
+def get_hardware_status(request: Request) -> HardwareStatusResponse:
+    detected = _get_detected_hardware(request)
+    override = _resolve_hardware_override(request)
+    return build_hardware_status(detected, override)
+
+
+@router.put("/hardware", response_model=HardwareStatusResponse)
+def update_hardware_override(
+    payload: HardwareUpdateRequest,
+    request: Request,
+) -> HardwareStatusResponse:
+    _get_app_settings_repo(request).set(HARDWARE_OVERRIDE_SETTING_KEY, payload.override)
+    detected = _get_detected_hardware(request)
+    return build_hardware_status(detected, payload.override)
+
+
+@router.post("/hardware/refresh", response_model=HardwareStatusResponse)
+async def refresh_hardware_status(request: Request) -> HardwareStatusResponse:
+    refreshed = await asyncio.to_thread(detect_hardware)
+    request.app.state.detected_hardware = refreshed
+    orchestrator = getattr(request.app.state, "orchestrator", None)
+    if orchestrator is not None and hasattr(orchestrator, "detected_hardware"):
+        orchestrator.detected_hardware = refreshed
+    override = _resolve_hardware_override(request)
+    return build_hardware_status(refreshed, override)
 
 
 # ---------------------------------------------------------------------------

@@ -11,7 +11,10 @@ import numpy as np
 from pydantic import BaseModel
 
 from backend.app.config import DEFAULT_EMBEDDING_MODEL, MODEL_PROFILES
+from backend.app.hardware import estimate_model_size_gb
 from backend.app.models.schemas import ActionItem, BulletItem, MinutesDocument
+
+from .client import _UNSET, _UnsetType
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -73,6 +76,7 @@ class MockLLMClient:
         *,
         embedding_dim: int = 256,
         installed_models: list[str] | None = None,
+        model_sizes: dict[str, float] | None = None,
         healthy: bool = True,
     ) -> None:
         self.embedding_dim = embedding_dim
@@ -87,6 +91,14 @@ class MockLLMClient:
                 }
             )
         )
+        if model_sizes is not None:
+            self.model_sizes = dict(model_sizes)
+        else:
+            self.model_sizes = {}
+            for name in self.installed_models:
+                est = estimate_model_size_gb(name)
+                if est is not None:
+                    self.model_sizes[name] = est
         self._handlers: dict[type[BaseModel], Callable[[list[dict[str, str]]], Any]] = {}
         self.chat_json_calls: int = 0
         self.chat_text_calls: int = 0
@@ -108,12 +120,14 @@ class MockLLMClient:
         *,
         temperature: float = 0.1,
         num_ctx: int | None = None,
-        num_gpu: int | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
+        num_thread: int | None = None,
         num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
     ) -> T:
         self.chat_json_calls += 1
+        logged_num_gpu = None if isinstance(num_gpu, _UnsetType) else num_gpu
         self.call_log.append(
             {
                 "method": "chat_json",
@@ -121,7 +135,8 @@ class MockLLMClient:
                 "model": model,
                 "temperature": temperature,
                 "num_ctx": num_ctx,
-                "num_gpu": num_gpu,
+                "num_gpu": logged_num_gpu,
+                "num_thread": num_thread,
                 "num_predict": num_predict,
                 "think": think,
             }
@@ -146,19 +161,22 @@ class MockLLMClient:
         *,
         temperature: float = 0.2,
         num_ctx: int | None = None,
-        num_gpu: int | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
+        num_thread: int | None = None,
         num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
     ) -> str:
         self.chat_text_calls += 1
+        logged_num_gpu = None if isinstance(num_gpu, _UnsetType) else num_gpu
         self.call_log.append(
             {
                 "method": "chat_text",
                 "model": model,
                 "temperature": temperature,
                 "num_ctx": num_ctx,
-                "num_gpu": num_gpu,
+                "num_gpu": logged_num_gpu,
+                "num_thread": num_thread,
                 "num_predict": num_predict,
                 "think": think,
             }
@@ -172,13 +190,17 @@ class MockLLMClient:
         texts: list[str],
         *,
         model: str | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
     ) -> list[list[float]]:
         self.embed_calls += 1
+        logged_num_gpu = None if isinstance(num_gpu, _UnsetType) else num_gpu
         self.call_log.append(
             {
                 "method": "embed_batch",
                 "model": model,
                 "count": len(texts),
+                "num_gpu": logged_num_gpu,
+                "num_gpu_explicit": not isinstance(num_gpu, _UnsetType),
             }
         )
         return [deterministic_hash_embedding(text, dim=self.embedding_dim) for text in texts]
@@ -188,6 +210,9 @@ class MockLLMClient:
 
     async def list_models(self) -> list[str]:
         return list(self.installed_models)
+
+    async def list_model_sizes(self) -> dict[str, float]:
+        return dict(self.model_sizes)
 
     @staticmethod
     def _default_minutes_document(codes: list[str]) -> dict[str, Any]:

@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import inspect
 import re
-from typing import Protocol, TypeVar, runtime_checkable
+from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from pydantic import BaseModel
 
 T = TypeVar("T", bound=BaseModel)
+
+
+class _UnsetType:
+    """Sentinel distinguishing an omitted optional override from explicit ``None``."""
+
+    def __repr__(self) -> str:
+        return "<UNSET>"
+
+
+_UNSET = _UnsetType()
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", flags=re.IGNORECASE | re.DOTALL)
 _UNCLOSED_THINK_RE = re.compile(r"<think>.*$", flags=re.IGNORECASE | re.DOTALL)
@@ -72,7 +83,8 @@ class LLMClient(Protocol):
         *,
         temperature: float = 0.1,
         num_ctx: int | None = None,
-        num_gpu: int | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
+        num_thread: int | None = None,
         num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
@@ -86,7 +98,8 @@ class LLMClient(Protocol):
         *,
         temperature: float = 0.2,
         num_ctx: int | None = None,
-        num_gpu: int | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
+        num_thread: int | None = None,
         num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
@@ -99,6 +112,7 @@ class LLMClient(Protocol):
         texts: list[str],
         *,
         model: str | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
     ) -> list[list[float]]:
         """Compute embeddings for a batch of texts in a single batched request."""
         ...
@@ -110,3 +124,58 @@ class LLMClient(Protocol):
     async def list_models(self) -> list[str]:
         """Return names of locally installed models."""
         ...
+
+
+def accepts_kwarg(fn: Any, kwarg: str) -> bool:
+    """Return True if callable ``fn`` accepts keyword argument ``kwarg``."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg:
+            return True
+    return False
+
+
+async def invoke_chat_json[TModel: BaseModel](
+    llm: LLMClient,
+    messages: list[dict[str, str]],
+    schema_model: type[TModel],
+    *,
+    temperature: float = 0.1,
+    num_ctx: int | None = None,
+    num_gpu: int | None | _UnsetType = _UNSET,
+    num_thread: int | None = None,
+    num_predict: int | None = None,
+    model: str | None = None,
+    think: bool | None = None,
+) -> TModel:
+    """Invoke ``llm.chat_json`` safely with optional ``num_gpu`` / ``num_thread`` forwarding."""
+    kwargs: dict[str, Any] = {
+        "temperature": temperature,
+        "num_ctx": num_ctx,
+        "model": model,
+    }
+    if think is not None:
+        kwargs["think"] = think
+    if num_gpu is not _UNSET:
+        kwargs["num_gpu"] = num_gpu
+    if num_predict is not None:
+        kwargs["num_predict"] = num_predict
+    if num_thread is not None and accepts_kwarg(llm.chat_json, "num_thread"):
+        kwargs["num_thread"] = num_thread
+    return await llm.chat_json(messages, schema_model, **kwargs)
+
+
+async def invoke_embed_batch(
+    llm: LLMClient,
+    texts: list[str],
+    *,
+    model: str | None = None,
+    num_gpu: int | None | _UnsetType = _UNSET,
+) -> list[list[float]]:
+    """Invoke ``llm.embed_batch`` forwarding ``num_gpu`` when supported by the client."""
+    if num_gpu is not _UNSET and accepts_kwarg(llm.embed_batch, "num_gpu"):
+        return await llm.embed_batch(texts, model=model, num_gpu=num_gpu)
+    return await llm.embed_batch(texts, model=model)

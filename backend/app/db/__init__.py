@@ -2,6 +2,7 @@
 
 from .database import Database, decode_embedding, encode_embedding
 from .repositories import (
+    AppSettingsRepository,
     GlossaryRepository,
     MeetingRepository,
     MinutesRunRepository,
@@ -16,6 +17,7 @@ from .seed import (
 )
 
 __all__ = [
+    "AppSettingsRepository",
     "Database",
     "GlossaryRepository",
     "MeetingRepository",

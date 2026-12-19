@@ -10,7 +10,7 @@ A **100% local, privacy-first Windows desktop, web, and CLI application** that t
 
 Naive single-prompt LLM summarization breaks down on real meetings in three predictable ways:
 
-1. **Context degradation on long meetings:** stuffing a 45–60 minute transcript into a single prompt drops buried decisions, merges unrelated threads, and hits context/VRAM limits on consumer GPUs (such as a 4 GB VRAM GTX 1650).
+1. **Context degradation on long meetings:** stuffing a 45–60 minute transcript into a single prompt drops buried decisions, merges unrelated threads, and hits context/VRAM limits on consumer laptops and desktops (from CPU-only / integrated graphics to 4–8 GB VRAM GPUs).
 2. **Personalization vs. global coverage trade-off:** asking an LLM to *"summarize for a Developer"* or *"summarize for an Executive"* often causes it to drop critical global decisions, deadlines, or cross-team risks outside the narrow role prompt.
 3. **Unverifiable hallucinations:** standard summaries rarely ground claims to exact speaker turns, making it hard to verify who owns an action item, whether a deadline was actually stated, or whether a metric was invented.
 
@@ -32,7 +32,7 @@ Naive single-prompt LLM summarization breaks down on real meetings in three pred
   - Clean `src-tauri/` Rust desktop shell wrapping the built offline frontend (`frontend/dist`) in a native Windows window.
   - Automatically reserves an ephemeral loopback port (`127.0.0.1:<port>`), spawns the bundled PyInstaller sidecar (`brieflocal-backend-x86_64-pc-windows-msvc.exe`), polls `/api/health`, exposes the URL to the frontend via `get_backend_url`, and cleanly terminates the sidecar process tree on exit.
   - Persists user SQLite data (`summary.db`) and cached Whisper models (`whisper_cache/`) in **`%APPDATA%\BriefLocal\`** (never inside `Program Files`).
-- **Designed for 4 GB VRAM (GTX 1650) & Scalable to Larger GPUs:** Pipeline execution is phased (Whisper ASR + VRAM release → LLM Extraction → single batched `bge-m3` Embedding phase → LLM Scoring/Synthesis/Verification) to prevent VRAM/RAM thrashing, with switchable Ollama model profiles (`4B`, `7B`, `8B`).
+- **Automatic 4-Tier Hardware Adaptation (`CPU / iGPU`, `4 GB VRAM`, `6–8 GB VRAM`, `12 GB+ / Apple Silicon`):** Detects local NVIDIA/AMD/Intel GPUs, Apple Silicon unified memory, RAM, and CPU cores 100% offline (ignoring weak iGPUs when a discrete GPU is present) and dynamically tunes Ollama GPU layer offload (`num_gpu`), CPU thread count (`num_thread`), context window (`num_ctx`), chunk size, and `bge-m3` CPU/GPU placement—with instant manual override persisted in SQLite via **Settings** or `SUMMARY_HARDWARE_OVERRIDE`. Pipeline execution remains phased (Whisper ASR + VRAM release → LLM Extraction → batched `bge-m3` Embeddings → LLM Scoring/Synthesis/Verification) to prevent VRAM/RAM thrashing across all tiers.
 - **Interactive Split-View, Inline Editing & Multi-Format Export:** Click any bullet or `[U042] 14:10` citation chip to scroll and highlight the exact utterance, compare 2 roles side-by-side, edit bullets/owners/deadlines inline, and export minutes to **Markdown (`.md`)**, **Word (`.docx`)**, or **JSON (`.json`)**, plus raw transcripts to **`.txt`** or **`.vtt`**.
 - **Reproducible Ablation Evaluation Harness (`eval/`):** Includes 7 manually annotated PL/EN/Ponglish transcripts (including a ~4,600-word quarterly sync), an **AMI Meeting Corpus** adapter, and automated Recall/Precision/NDCG/Role-Lift/Grounding benchmarks.
 
@@ -85,11 +85,24 @@ flowchart TD
 
 ## Hardware & Local Model Profiles
 
+### Automatic 4-Tier Hardware Adaptation
+
+BriefLocal automatically detects your local compute hardware 100% offline on startup (`GET/PUT/POST /api/hardware`) and adapts Ollama inference, embedding placement, and chunk sizes dynamically without restarting:
+
+| Hardware Tier | Detected Hardware | Chat `num_gpu` | `bge-m3` Embeddings | `num_ctx` / Chunk | Recommended Profile & ASR |
+|---|---|---|---|---|---|
+| `cpu_igpu` | CPU-only or integrated GPU (`< 3.5 GB` dGPU VRAM) | `0` (clean CPU + tuned `num_thread`) | CPU (`num_gpu=0`) | `3072` / `1100 tok` | `fast_4gb`, Fast mode, Whisper `small` |
+| `gpu_4gb` | Discrete GPU `3.5–5.5 GB` VRAM | `99` for `<= 3.1 GB` models (`4B`); auto-hybrid for `7B`/`8B` | CPU (`num_gpu=0`, zero VRAM eviction) | `4096` / `1350 tok` | `fast_4gb`, Fast mode, Whisper `small` |
+| `gpu_6_8gb` | Discrete GPU `5.5–10.5 GB` VRAM or Apple Silicon `8–15 GB` RAM | `99` up to `7B`/`8B` (`<= max(5.6, VRAM - 1.4 GB)`) | GPU when `>= 2.5 GB` headroom, else CPU | `6144` / `1600 tok` | `polish_7b`, Fast mode, Whisper `small` |
+| `gpu_12gb_plus` | Discrete GPU `>= 10.5 GB` VRAM or Apple Silicon `>= 16 GB` RAM | `99` (all models full GPU) | GPU (auto, zero eviction) | `8192` / `1800 tok` | `quality_8b`, Thorough mode, Whisper `large-v3-turbo` |
+
+You can override the active tier anytime in **Settings → Profil sprzętowy i optymalizacja** (persisted in SQLite) or via the `SUMMARY_HARDWARE_OVERRIDE` environment variable.
+
 ### Local Ollama LLM & Embedding Profiles
 
 | Profile ID | Ollama Model | `num_ctx` | Est. VRAM | Best For |
 |---|---|---:|---|---|
-| `fast_4gb` *(default)* | `qwen3:4b` | `4096` | ~2.5–3.0 GB | Fast local inference on GTX 1650 (4 GB VRAM); sets `think: false` for fast JSON |
+| `fast_4gb` *(default)* | `qwen3:4b` | `4096` | ~2.5–3.0 GB | Fast local inference on CPU / iGPU and 4 GB+ VRAM GPUs; sets `think: false` for fast JSON |
 | `polish_7b` | `hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M` | `4096` | ~4.5 GB | Dedicated Polish/Ponglish model comparison (Bielik 7B Q4) |
 | `quality_8b` | `qwen3:8b` | `6144` | ~5.2 GB | Higher synthesis quality and evaluation benchmarks on stronger GPUs |
 | *Embeddings* | `bge-m3` | — | ~1.2 GB | Multilingual embeddings across Polish, English, and IT Ponglish |
@@ -306,7 +319,8 @@ Summary/
 │   ├── sidecar_entry.py          # PyInstaller sidecar entrypoint (--host, --port, --data-dir)
 │   ├── app/
 │   │   ├── main.py               # FastAPI app factory (loopback + Tauri CORS + static UI)
-│   │   ├── config.py             # Ollama & Whisper profiles, SUMMARY_DATA_DIR, offline guards
+│   │   ├── config.py             # Ollama & Whisper profiles, SUMMARY_DATA_DIR, SUMMARY_HARDWARE_OVERRIDE, offline guards
+│   │   ├── hardware.py           # Zero-dependency offline hardware detector & 4-tier adaptive runtime tuner
 │   │   ├── asr/                  # ASRProvider protocol, FasterWhisperProvider, MockASRProvider
 │   │   ├── models/               # Shared Pydantic v2 schemas (minutes + ASR)
 │   │   ├── db/                   # SQLite schema, repositories, embedding BLOB cache, 5 presets

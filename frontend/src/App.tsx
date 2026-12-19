@@ -21,6 +21,8 @@ import {
 } from './themes/palettes';
 import type {
   ASRProfileId,
+  HardwareOverride,
+  HardwareStatusResponse,
   HealthResponse,
   MeetingDetail,
   MinutesRunDetail,
@@ -169,6 +171,9 @@ export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [modelsConfig, setModelsConfig] = useState<ModelsConfigResponse | null>(null);
+  const [hardwareStatus, setHardwareStatus] = useState<HardwareStatusResponse | null>(null);
+  const [hardwareLoading, setHardwareLoading] = useState(false);
+  const [hardwareUpdating, setHardwareUpdating] = useState(false);
   const [roles, setRoles] = useState<RoleProfile[]>(FALLBACK_ROLES);
 
   const [activeMeeting, setActiveMeeting] = useState<MeetingDetail | null>(null);
@@ -225,12 +230,14 @@ export function App() {
   const refreshSystemStatus = useCallback(async () => {
     setHealthLoading(true);
     try {
-      const [h, m] = await Promise.all([
+      const [h, m, hw] = await Promise.all([
         apiClient.getHealth(),
         apiClient.getModelsConfig().catch(() => null),
+        apiClient.getHardwareStatus().catch(() => null),
       ]);
       setHealth(h);
       if (m) setModelsConfig(m);
+      if (hw) setHardwareStatus(hw);
     } catch {
       setHealth({
         status: 'offline',
@@ -243,6 +250,67 @@ export function App() {
       setHealthLoading(false);
     }
   }, []);
+
+  const loadHardwareStatus = useCallback(async () => {
+    setHardwareLoading(true);
+    try {
+      const status = await apiClient.getHardwareStatus();
+      setHardwareStatus(status);
+    } catch {
+      // Keep existing state if backend is unreachable
+    } finally {
+      setHardwareLoading(false);
+    }
+  }, []);
+
+  const handleRefreshHardware = useCallback(async () => {
+    setHardwareLoading(true);
+    try {
+      const status = await apiClient.refreshHardwareStatus();
+      setHardwareStatus(status);
+      notify(
+        'info',
+        'Zaktualizowano profil sprzętowy',
+        `Aktywny profil: ${status.tuning.label}`,
+      );
+    } catch (err) {
+      notify(
+        'error',
+        'Nie udało się wykryć sprzętu',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setHardwareLoading(false);
+    }
+  }, [notify]);
+
+  const handleUpdateHardwareOverride = useCallback(
+    async (override: HardwareOverride) => {
+      setHardwareUpdating(true);
+      try {
+        const status = await apiClient.setHardwareOverride(override);
+        setHardwareStatus(status);
+        notify(
+          'success',
+          override === 'auto'
+            ? `Przywrócono tryb automatyczny (${status.tuning.label})`
+            : `Zapisano profil sprzętowy: ${status.tuning.label}`,
+          `Kontekst: ${status.tuning.chat_num_ctx} tok · Chunk: ${status.tuning.chunk_target_tokens} tok · Embeddingi: ${
+            status.tuning.embed_num_gpu === 0 ? 'CPU' : 'GPU'
+          }`,
+        );
+      } catch (err) {
+        notify(
+          'error',
+          'Nie udało się zapisać profilu sprzętowego',
+          err instanceof Error ? err.message : undefined,
+        );
+      } finally {
+        setHardwareUpdating(false);
+      }
+    },
+    [notify],
+  );
 
   const loadRoles = useCallback(async () => {
     try {
@@ -373,6 +441,12 @@ export function App() {
             modelsConfig={modelsConfig}
             healthLoading={healthLoading}
             onRefreshHealth={() => void refreshSystemStatus()}
+            hardwareStatus={hardwareStatus}
+            hardwareLoading={hardwareLoading}
+            hardwareUpdating={hardwareUpdating}
+            onLoadHardware={() => void loadHardwareStatus()}
+            onRefreshHardware={() => void handleRefreshHardware()}
+            onSelectHardwareOverride={(override) => void handleUpdateHardwareOverride(override)}
             defaultAsrProfile={defaultAsrProfile}
             onSelectDefaultAsrProfile={setDefaultAsrProfile}
             onNotify={notify}

@@ -6,7 +6,7 @@ import re
 from typing import Literal
 
 from backend.app.config import Settings, get_settings
-from backend.app.llm.client import LLMClient
+from backend.app.llm.client import _UNSET, LLMClient, _UnsetType, invoke_chat_json
 from backend.app.models.schemas import (
     GlossaryTerm,
     MinutesDocument,
@@ -119,18 +119,22 @@ async def run_baseline_minutes(
     llm: LLMClient,
     *,
     settings: Settings | None = None,
+    num_ctx: int | None = None,
+    num_gpu: int | None | _UnsetType = _UNSET,
+    num_thread: int | None = None,
 ) -> MinutesDocument:
     """Generate a full ``MinutesDocument`` in a single LLM prompt (baseline for evaluation)."""
     resolved_settings = settings or get_settings()
-    model_name, num_ctx, _ = resolved_settings.resolve_model(
+    model_name, default_ctx, _ = resolved_settings.resolve_model(
         config.model_profile,
         config.model_name,
     )
+    effective_ctx = num_ctx if num_ctx is not None else default_ctx
     output_lang = resolve_output_language(config.output_language, utterances)
     lang_label = "Polish (pl)" if output_lang == "pl" else "English (en)"
 
     # Reserve ~35% of context window for instructions, glossary, and structured JSON output.
-    max_transcript_tokens = max(512, int(num_ctx * 0.62))
+    max_transcript_tokens = max(512, int(effective_ctx * 0.62))
     transcript_text, _ = _truncate_transcript_for_ctx(utterances, max_transcript_tokens)
 
     system_prompt = (
@@ -162,14 +166,17 @@ async def run_baseline_minutes(
         f"Transcript:\n{transcript_text}"
     )
 
-    doc = await llm.chat_json(
+    doc = await invoke_chat_json(
+        llm,
         [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
         MinutesDocument,
         temperature=0.2,
-        num_ctx=num_ctx,
+        num_ctx=effective_ctx,
+        num_gpu=num_gpu,
+        num_thread=num_thread,
         model=model_name,
     )
 

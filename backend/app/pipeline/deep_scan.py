@@ -8,7 +8,13 @@ import uuid
 import numpy as np
 
 from backend.app.db.seed import compute_role_hash
-from backend.app.llm.client import LLMClient
+from backend.app.llm.client import (
+    _UNSET,
+    LLMClient,
+    _UnsetType,
+    invoke_chat_json,
+    invoke_embed_batch,
+)
 from backend.app.models.schemas import Chunk, ExtractedFact, GlossaryTerm, RoleProfile
 
 from .extractor import (
@@ -53,6 +59,7 @@ async def _select_top_k_chunks(
     embed_model: str,
     top_k: int,
     enable_embeddings: bool,
+    embed_num_gpu: int | None | _UnsetType = _UNSET,
 ) -> list[Chunk]:
     if not chunks or top_k <= 0:
         return []
@@ -61,7 +68,12 @@ async def _select_top_k_chunks(
     if enable_embeddings and role.focus_topics:
         missing_chunks = [c for c in chunks if c.chunk_index not in chunk_embeddings]
         batch_texts = [c.text for c in missing_chunks] + list(role.focus_topics)
-        batch_embs = await llm.embed_batch(batch_texts, model=embed_model)
+        batch_embs = await invoke_embed_batch(
+            llm,
+            batch_texts,
+            model=embed_model,
+            num_gpu=embed_num_gpu,
+        )
 
         resolved_chunk_embs: dict[int, np.ndarray] = {
             idx: _unit_vec(vec) for idx, vec in chunk_embeddings.items()
@@ -128,6 +140,8 @@ async def run_role_deep_scan(
     chat_model: str,
     num_ctx: int = 4096,
     num_gpu: int | None = None,
+    num_thread: int | None = None,
+    embed_num_gpu: int | None | _UnsetType = _UNSET,
     top_k: int = 4,
     enable_embeddings: bool = True,
 ) -> list[ExtractedFact]:
@@ -140,6 +154,7 @@ async def run_role_deep_scan(
         embed_model=embed_model,
         top_k=top_k,
         enable_embeddings=enable_embeddings,
+        embed_num_gpu=embed_num_gpu,
     )
     if not selected_chunks:
         return []
@@ -181,7 +196,8 @@ async def run_role_deep_scan(
             f"{chunk.text}"
         )
 
-        response = await llm.chat_json(
+        response = await invoke_chat_json(
+            llm,
             [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -190,6 +206,7 @@ async def run_role_deep_scan(
             temperature=0.1,
             num_ctx=num_ctx,
             num_gpu=num_gpu,
+            num_thread=num_thread,
             model=chat_model,
         )
 

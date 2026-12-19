@@ -9,7 +9,13 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from backend.app.config import Settings
-from backend.app.llm.client import LLMClient
+from backend.app.llm.client import (
+    _UNSET,
+    LLMClient,
+    _UnsetType,
+    invoke_chat_json,
+    invoke_embed_batch,
+)
 from backend.app.models.schemas import ExtractedFact, RoleProfile
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+")
@@ -182,6 +188,7 @@ async def _score_role_relevance_llm(
     num_ctx: int,
     think: bool | None,
     num_gpu: int | None = None,
+    num_thread: int | None = None,
 ) -> dict[str, float]:
     """Batched LLM role-relevance scoring returning ``fact_id -> score`` in [0, 1]."""
     scores: dict[str, float] = {}
@@ -214,7 +221,8 @@ async def _score_role_relevance_llm(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": role_header + "\n".join(lines)},
         ]
-        result = await llm.chat_json(
+        result = await invoke_chat_json(
+            llm,
             messages,
             _BatchRoleScoreResult,
             temperature=0.05,
@@ -222,6 +230,7 @@ async def _score_role_relevance_llm(
             model=chat_model,
             think=think,
             num_gpu=num_gpu,
+            num_thread=num_thread,
         )
         for item in result.scores:
             if 1 <= item.idx <= len(batch):
@@ -243,6 +252,8 @@ async def score_facts(
     num_ctx: int = 4096,
     think: bool | None = None,
     num_gpu: int | None = None,
+    num_thread: int | None = None,
+    embed_num_gpu: int | None | _UnsetType = _UNSET,
 ) -> list[ScoredFact]:
     """Compute hybrid global_importance and role_relevance scores for all candidate facts."""
     if not facts:
@@ -283,9 +294,11 @@ async def score_facts(
         texts_to_embed.extend(deprioritize)
 
         if texts_to_embed:
-            raw_vectors = await llm.embed_batch(
+            raw_vectors = await invoke_embed_batch(
+                llm,
                 texts_to_embed,
                 model=embed_model or settings.embedding_model,
+                num_gpu=embed_num_gpu,
             )
             for idx, fid in enumerate(missing_fact_ids):
                 existing_embs[fid] = np.asarray(raw_vectors[idx], dtype=np.float32)
@@ -304,6 +317,7 @@ async def score_facts(
             num_ctx=num_ctx,
             think=think,
             num_gpu=num_gpu,
+            num_thread=num_thread,
         )
 
     w_global_sum = settings.w_heur + settings.w_llm_global

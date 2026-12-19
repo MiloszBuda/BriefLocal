@@ -7,7 +7,14 @@ import re
 import numpy as np
 from pydantic import BaseModel, Field
 
-from backend.app.llm.client import LLMClient, LLMError
+from backend.app.llm.client import (
+    _UNSET,
+    LLMClient,
+    LLMError,
+    _UnsetType,
+    invoke_chat_json,
+    invoke_embed_batch,
+)
 from backend.app.models.schemas import ExtractedFact, FactType
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{2,}")
@@ -171,6 +178,7 @@ async def _llm_merge_cluster(
     chat_model: str,
     num_ctx: int = 4096,
     num_gpu: int | None = None,
+    num_thread: int | None = None,
 ) -> ExtractedFact:
     rep = _pick_representative_fact(cluster)
     items_desc = "\n".join(
@@ -189,7 +197,8 @@ async def _llm_merge_cluster(
     )
 
     try:
-        merged = await llm.chat_json(
+        merged = await invoke_chat_json(
+            llm,
             [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -198,6 +207,7 @@ async def _llm_merge_cluster(
             temperature=0.0,
             num_ctx=num_ctx,
             num_gpu=num_gpu,
+            num_thread=num_thread,
             model=chat_model,
         )
     except LLMError:
@@ -238,6 +248,8 @@ async def reduce_and_deduplicate_facts(
     use_llm_merge: bool = False,
     num_ctx: int = 4096,
     num_gpu: int | None = None,
+    num_thread: int | None = None,
+    embed_num_gpu: int | None | _UnsetType = _UNSET,
 ) -> tuple[list[ExtractedFact], dict[str, list[float]]]:
     """Embed extracted facts in one batch, cluster duplicates, and merge clusters.
 
@@ -253,7 +265,12 @@ async def reduce_and_deduplicate_facts(
 
     if enable_embeddings:
         texts = [fact_embedding_text(fact) for fact in facts]
-        raw_embeddings = await llm.embed_batch(texts, model=embed_model)
+        raw_embeddings = await invoke_embed_batch(
+            llm,
+            texts,
+            model=embed_model,
+            num_gpu=embed_num_gpu,
+        )
         norm_mat = _normalize_matrix(raw_embeddings)
         sim_matrix = norm_mat @ norm_mat.T
     else:
@@ -341,6 +358,7 @@ async def reduce_and_deduplicate_facts(
                     chat_model=chat_model,
                     num_ctx=num_ctx,
                     num_gpu=num_gpu,
+                    num_thread=num_thread,
                 )
 
         reduced_facts.append(merged_fact)

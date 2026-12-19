@@ -741,3 +741,34 @@ class MinutesRunRepository:
         with self.db.session() as conn:
             cur = conn.execute("DELETE FROM minutes_runs WHERE id = ?", (run_id,))
         return cur.rowcount > 0
+
+
+class AppSettingsRepository:
+    """Key-value persistence for runtime application settings (e.g. hardware_override)."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def get(self, key: str, default: str | None = None) -> str | None:
+        with self.db.session() as conn:
+            row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+        return str(row["value"]) if row is not None else default
+
+    def set(self, key: str, value: str) -> None:
+        with self.db.session() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value)
+                VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )
+
+    def delete(self, key: str) -> bool:
+        with self.db.session() as conn:
+            cur = conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+        return cur.rowcount > 0

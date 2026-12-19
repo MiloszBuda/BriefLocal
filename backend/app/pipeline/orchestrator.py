@@ -10,19 +10,31 @@ from typing import Any
 from backend.app.config import Settings, get_settings
 from backend.app.db.database import Database
 from backend.app.db.repositories import (
+    AppSettingsRepository,
     GlossaryRepository,
     MeetingRepository,
     MinutesRunRepository,
     RoleRepository,
 )
 from backend.app.db.seed import compute_role_hash
-from backend.app.llm.client import LLMClient
+from backend.app.hardware import (
+    HARDWARE_OVERRIDE_SETTING_KEY,
+    VALID_HARDWARE_OVERRIDES,
+    RuntimeTuning,
+    detect_hardware,
+    estimate_model_size_gb,
+    resolve_effective_tier,
+    resolve_runtime_tuning,
+)
+from backend.app.llm.client import _UNSET, LLMClient, _UnsetType, invoke_embed_batch
 from backend.app.models.schemas import (
     BulletItem,
     Chunk,
+    DetectedHardware,
     ExtractedFact,
     GlossaryTerm,
     GlossaryTermCreate,
+    HardwareTier,
     MeetingDetail,
     MinutesDocument,
     MinutesRunDetail,
@@ -100,6 +112,8 @@ class PipelineOrchestrator:
         settings: Settings | None = None,
         *,
         repo: Database | Any | None = None,
+        detected_hardware: DetectedHardware | None = None,
+        app_settings: AppSettingsRepository | None = None,
     ) -> None:
         target = db if db is not None else repo
         if target is None:
@@ -109,6 +123,7 @@ class PipelineOrchestrator:
 
         self.settings = settings or get_settings()
         self.llm = llm
+        self.detected_hardware: DetectedHardware | None = detected_hardware
 
         if isinstance(target, Database):
             self.db: Database | None = target
@@ -116,17 +131,60 @@ class PipelineOrchestrator:
             self.roles = RoleRepository(target)
             self.glossary = GlossaryRepository(target)
             self.runs = MinutesRunRepository(target)
+            self.app_settings: AppSettingsRepository | None = (
+                app_settings if app_settings is not None else AppSettingsRepository(target)
+            )
         elif hasattr(target, "meetings") and hasattr(target, "roles"):
             self.db = getattr(target, "db", None)
             self.meetings = target.meetings
             self.roles = target.roles
             self.glossary = target.glossary
             self.runs = target.runs
+            self.app_settings = (
+                app_settings if app_settings is not None else getattr(target, "app_settings", None)
+            )
         else:
             raise TypeError(
                 "Expected a Database instance or repository bundle exposing "
                 "`meetings`, `roles`, `glossary`, and `runs`."
             )
+
+    async def _resolve_hardware_tuning(
+        self,
+        chat_model: str,
+        profile_num_ctx: int,
+    ) -> tuple[HardwareTier, RuntimeTuning, int]:
+        """Resolve effective hardware tier, model-size-aware tuning, and safe ``num_ctx``."""
+        if self.detected_hardware is None:
+            self.detected_hardware = detect_hardware()
+        hw = self.detected_hardware
+
+        persisted_override: str | None = None
+        if self.app_settings is not None:
+            try:
+                persisted_override = self.app_settings.get(HARDWARE_OVERRIDE_SETTING_KEY)
+            except Exception:
+                persisted_override = None
+
+        override = (
+            persisted_override
+            if persisted_override in VALID_HARDWARE_OVERRIDES
+            else self.settings.hardware_override
+        )
+        effective_tier = resolve_effective_tier(hw, override)
+
+        live_sizes: dict[str, float] | None = None
+        list_sizes = getattr(self.llm, "list_model_sizes", None)
+        if callable(list_sizes):
+            try:
+                live_sizes = await list_sizes()
+            except Exception:
+                live_sizes = None
+
+        model_size_gb = estimate_model_size_gb(chat_model, live_sizes)
+        tuning = resolve_runtime_tuning(effective_tier, hw, model_size_gb=model_size_gb)
+        effective_num_ctx = tuning.chat_num_ctx if tuning.chat_num_ctx > 0 else profile_num_ctx
+        return effective_tier, tuning, effective_num_ctx
 
     @staticmethod
     async def _emit(
@@ -173,6 +231,9 @@ class PipelineOrchestrator:
         embed_model: str,
         num_ctx: int,
         num_gpu: int | None = None,
+        num_thread: int | None = None,
+        embed_num_gpu: int | None | _UnsetType = _UNSET,
+        chunk_target_tokens: int | None = None,
         on_progress: ProgressCallback | None,
         stage_latencies_ms: dict[str, float],
     ) -> tuple[
@@ -228,7 +289,12 @@ class PipelineOrchestrator:
                     batch_texts = [c.text for c in missing_chunks] + [
                         fact_embedding_text(f) for f in missing_facts
                     ]
-                    batch_vecs = await self.llm.embed_batch(batch_texts, model=embed_model)
+                    batch_vecs = await invoke_embed_batch(
+                        self.llm,
+                        batch_texts,
+                        model=embed_model,
+                        num_gpu=embed_num_gpu,
+                    )
                     c_count = len(missing_chunks)
                     for chunk_obj, vec in zip(missing_chunks, batch_vecs[:c_count], strict=True):
                         chunk_embeddings[chunk_obj.chunk_index] = list(vec)
@@ -264,8 +330,13 @@ class PipelineOrchestrator:
             message=f"Dzielenie {len(meeting.utterances)} wypowiedzi na chunki...",
             percent=10.0,
         )
+        requested_chunk_target = (
+            min(self.settings.chunk_target_tokens, chunk_target_tokens)
+            if chunk_target_tokens is not None and chunk_target_tokens > 0
+            else self.settings.chunk_target_tokens
+        )
         target_tokens = effective_chunk_target_tokens(
-            self.settings.chunk_target_tokens,
+            requested_chunk_target,
             num_ctx,
         )
         chunks = chunk_utterances(
@@ -305,6 +376,7 @@ class PipelineOrchestrator:
             model=chat_model,
             num_ctx=num_ctx,
             num_gpu=num_gpu,
+            num_thread=num_thread,
             on_progress=_chunk_progress,
         )
         stage_latencies_ms["extracting"] = round((time.perf_counter() - t_ext) * 1000.0, 2)
@@ -319,9 +391,11 @@ class PipelineOrchestrator:
         )
         chunk_embeddings = {}
         if config.enable_embeddings and config.enable_deep_scan and chunks:
-            chunk_vecs = await self.llm.embed_batch(
+            chunk_vecs = await invoke_embed_batch(
+                self.llm,
                 [c.text for c in chunks],
                 model=embed_model,
+                num_gpu=embed_num_gpu,
             )
             chunk_embeddings = {
                 chunk_obj.chunk_index: list(vec)
@@ -339,6 +413,8 @@ class PipelineOrchestrator:
             use_llm_merge=self.settings.use_llm_reduce_merge,
             num_ctx=num_ctx,
             num_gpu=num_gpu,
+            num_thread=num_thread,
+            embed_num_gpu=embed_num_gpu,
         )
 
         self.meetings.save_chunks(
@@ -374,6 +450,8 @@ class PipelineOrchestrator:
         embed_model: str,
         num_ctx: int,
         num_gpu: int | None = None,
+        num_thread: int | None = None,
+        embed_num_gpu: int | None | _UnsetType = _UNSET,
         on_progress: ProgressCallback | None,
         stage_latencies_ms: dict[str, float],
     ) -> tuple[list[ExtractedFact], dict[str, list[float]], bool]:
@@ -399,9 +477,11 @@ class PipelineOrchestrator:
             if config.enable_embeddings and ds_facts:
                 missing = [f for f in ds_facts if f.id not in ds_embs]
                 if missing:
-                    vecs = await self.llm.embed_batch(
+                    vecs = await invoke_embed_batch(
+                        self.llm,
                         [fact_embedding_text(f) for f in missing],
                         model=embed_model,
+                        num_gpu=embed_num_gpu,
                     )
                     for fact_obj, vec in zip(missing, vecs, strict=True):
                         ds_embs[fact_obj.id] = list(vec)
@@ -432,15 +512,19 @@ class PipelineOrchestrator:
             chat_model=chat_model,
             num_ctx=num_ctx,
             num_gpu=num_gpu,
+            num_thread=num_thread,
+            embed_num_gpu=embed_num_gpu,
             top_k=self.settings.deep_scan_top_k,
             enable_embeddings=config.enable_embeddings,
         )
 
         ds_embs = {}
         if config.enable_embeddings and ds_facts:
-            vecs = await self.llm.embed_batch(
+            vecs = await invoke_embed_batch(
+                self.llm,
                 [fact_embedding_text(f) for f in ds_facts],
                 model=embed_model,
+                num_gpu=embed_num_gpu,
             )
             ds_embs = {
                 fact_obj.id: list(vec) for fact_obj, vec in zip(ds_facts, vecs, strict=True)
@@ -487,14 +571,18 @@ class PipelineOrchestrator:
             self.glossary.list_terms(),
             meeting.adhoc_glossary,
         )
-        chat_model, num_ctx, disable_thinking = self.settings.resolve_model(
+        chat_model, profile_num_ctx, disable_thinking = self.settings.resolve_model(
             config.model_profile,
             config.model_name,
         )
-        num_gpu = self.settings.resolve_model_num_gpu(
-            config.model_profile,
-            config.model_name,
+        hardware_tier, tuning, num_ctx = await self._resolve_hardware_tuning(
+            chat_model,
+            profile_num_ctx,
         )
+        num_gpu = tuning.chat_num_gpu
+        num_thread = tuning.chat_num_thread
+        embed_num_gpu = tuning.embed_num_gpu
+        chunk_target_tokens = tuning.chunk_target_tokens
         think_flag: bool | None = False if disable_thinking else None
         embed_model = self.settings.embedding_model
 
@@ -526,6 +614,9 @@ class PipelineOrchestrator:
                 config,
                 self.llm,
                 settings=self.settings,
+                num_ctx=num_ctx,
+                num_gpu=num_gpu,
+                num_thread=num_thread,
             )
             resolved_lang = resolve_output_language(
                 config.output_language,
@@ -560,6 +651,11 @@ class PipelineOrchestrator:
                 "mode": "baseline",
                 "model_name": chat_model,
                 "embedding_model": embed_model,
+                "hardware_tier": hardware_tier,
+                "chat_num_gpu": num_gpu,
+                "embed_num_gpu": embed_num_gpu,
+                "chat_num_ctx": num_ctx,
+                "chat_num_thread": num_thread,
                 "cache_hit": False,
                 "deep_scan_enabled": False,
                 "deep_scan_cache_hit": False,
@@ -610,6 +706,9 @@ class PipelineOrchestrator:
             embed_model=embed_model,
             num_ctx=num_ctx,
             num_gpu=num_gpu,
+            num_thread=num_thread,
+            embed_num_gpu=embed_num_gpu,
+            chunk_target_tokens=chunk_target_tokens,
             on_progress=on_progress,
             stage_latencies_ms=stage_latencies_ms,
         )
@@ -629,6 +728,8 @@ class PipelineOrchestrator:
                 embed_model=embed_model,
                 num_ctx=num_ctx,
                 num_gpu=num_gpu,
+                num_thread=num_thread,
+                embed_num_gpu=embed_num_gpu,
                 on_progress=on_progress,
                 stage_latencies_ms=stage_latencies_ms,
             )
@@ -662,6 +763,8 @@ class PipelineOrchestrator:
             num_ctx=num_ctx,
             think=think_flag,
             num_gpu=num_gpu,
+            num_thread=num_thread,
+            embed_num_gpu=embed_num_gpu,
         )
         selected_facts = select_facts_with_quotas(
             scored_facts,
@@ -691,6 +794,7 @@ class PipelineOrchestrator:
             num_ctx=num_ctx,
             think=think_flag,
             num_gpu=num_gpu,
+            num_thread=num_thread,
             fast_synthesis=config.fast_synthesis,
         )
         stage_latencies_ms["synthesizing"] = round((time.perf_counter() - t_syn) * 1000.0, 2)
@@ -712,6 +816,7 @@ class PipelineOrchestrator:
             num_ctx=num_ctx,
             think=think_flag,
             num_gpu=num_gpu,
+            num_thread=num_thread,
             source_fact_texts={sf.fact.content.strip().lower() for sf in selected_facts},
         )
         stage_latencies_ms["verifying"] = round((time.perf_counter() - t_ver) * 1000.0, 2)
@@ -723,6 +828,12 @@ class PipelineOrchestrator:
             "mode": "pipeline",
             "model_name": chat_model,
             "embedding_model": embed_model,
+            "hardware_tier": hardware_tier,
+            "chat_num_gpu": num_gpu,
+            "embed_num_gpu": embed_num_gpu,
+            "chat_num_ctx": num_ctx,
+            "chat_num_thread": num_thread,
+            "chunk_target_tokens": chunk_target_tokens,
             "cache_hit": cache_hit,
             "deep_scan_enabled": config.enable_deep_scan,
             "deep_scan_cache_hit": deep_scan_cache_hit,

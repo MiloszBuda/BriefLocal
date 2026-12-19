@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from backend.app.models.schemas import HardwareOverride
+
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -33,7 +35,9 @@ MODEL_PROFILES: dict[str, ModelProfileSpec] = {
         label="Fast 4GB (Qwen3 4B)",
         model_name="qwen3:4b",
         num_ctx=4096,
-        description="Domyślny szybki model zoptymalizowany pod 4 GB VRAM (GTX 1650).",
+        description=(
+            "Domyślny szybki model lokalny — zoptymalizowany pod CPU oraz karty od 4 GB VRAM."
+        ),
         vram_hint="~2.5–3.0 GB VRAM",
         disable_thinking_for_json=True,
         num_gpu=99,
@@ -127,12 +131,13 @@ class Settings(BaseSettings):
     db_path: Path = Path("data/summary.db")
     whisper_cache_dir: Path = Path("data/whisper_cache")
 
-    # Model defaults
+    # Model & hardware defaults
     default_model_profile: str = DEFAULT_MODEL_PROFILE
     default_asr_profile: str = DEFAULT_ASR_PROFILE
     embedding_model: str = DEFAULT_EMBEDDING_MODEL
+    hardware_override: HardwareOverride = "auto"
 
-    # Chunking defaults (tuned for 4 GB VRAM num_ctx=4096-6144)
+    # Chunking defaults (dynamically adapted per detected hardware tier)
     chunk_target_tokens: int = 1800
     chunk_max_tokens: int = 2200
     chunk_overlap_utterances: int = 1

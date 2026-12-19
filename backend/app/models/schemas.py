@@ -9,6 +9,9 @@ from pydantic import BaseModel, Field
 
 SourceFormat = Literal["txt", "vtt", "srt", "docx", "paste", "audio"]
 ASRProfileId = Literal["small", "large-v3-turbo"]
+HardwareTier = Literal["cpu_igpu", "gpu_4gb", "gpu_6_8gb", "gpu_12gb_plus"]
+HardwareOverride = Literal["auto", "cpu_igpu", "gpu_4gb", "gpu_6_8gb", "gpu_12gb_plus"]
+SpeedMode = Literal["fast", "thorough"]
 DetectedLanguage = Literal["pl", "en", "mixed"]
 OutputLanguageOption = Literal["auto", "pl", "en"]
 ResolvedOutputLanguage = Literal["pl", "en"]
@@ -360,3 +363,46 @@ class ASRDownloadResponse(BaseModel):
     status: Literal["already_downloaded", "started", "in_progress"]
     profile: ASRProfileId
     downloaded: bool
+
+
+class DetectedHardware(BaseModel):
+    """Detected local compute hardware capabilities (GPU, VRAM, unified RAM, CPU cores)."""
+
+    tier: HardwareTier
+    gpu_name: str | None = None
+    gpu_vendor: str | None = None
+    is_integrated: bool = False
+    is_apple_silicon: bool = False
+    vram_total_mb: int | None = None
+    vram_free_mb: int | None = None
+    ram_total_gb: float = 0.0
+    cpu_cores: int = 1
+
+
+class HardwareTuning(BaseModel):
+    """Effective runtime tuning parameters resolved for the active hardware tier."""
+
+    tier: HardwareTier
+    label: str
+    chat_num_ctx: int
+    chunk_target_tokens: int
+    embed_num_gpu: int | None = None
+    chat_num_thread: int | None = None
+    recommended_model_profile: str
+    recommended_speed_mode: SpeedMode
+    recommended_asr_profile: ASRProfileId
+
+
+class HardwareStatusResponse(BaseModel):
+    """Response for ``GET/PUT /api/hardware`` and ``POST /api/hardware/refresh``."""
+
+    detected: DetectedHardware
+    override: HardwareOverride
+    effective_tier: HardwareTier
+    tuning: HardwareTuning
+
+
+class HardwareUpdateRequest(BaseModel):
+    """Request body for ``PUT /api/hardware``."""
+
+    override: HardwareOverride

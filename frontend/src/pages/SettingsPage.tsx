@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Download, Loader2, Mic, Moon, RefreshCw, Server, Sun } from 'lucide-react';
+import { Check, Cpu, Download, Loader2, Mic, Moon, RefreshCw, Server, Sun } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { drawHalftonePattern } from '../components/HalftoneBackdrop';
 import {
@@ -13,10 +13,66 @@ import type {
   ASRProfileId,
   ASRProfileInfo,
   ASRStatusResponse,
+  DetectedHardware,
+  HardwareOverride,
+  HardwareStatusResponse,
+  HardwareTier,
   HealthResponse,
   ModelsConfigResponse,
 } from '../types/api';
-import { getShortModelLabel } from '../utils/format';
+import { getShortModelLabel, getShortModelLabelById } from '../utils/format';
+
+const HARDWARE_PROFILE_OPTIONS: ReadonlyArray<{
+  id: HardwareOverride;
+  label: string;
+}> = [
+  { id: 'auto', label: 'Auto (wykryty)' },
+  { id: 'cpu_igpu', label: 'CPU / Integra' },
+  { id: 'gpu_4gb', label: 'GPU 4 GB' },
+  { id: 'gpu_6_8gb', label: 'GPU 6–8 GB' },
+  { id: 'gpu_12gb_plus', label: 'GPU 12 GB+' },
+];
+
+const HARDWARE_TIER_LABELS: Record<HardwareTier, string> = {
+  cpu_igpu: 'CPU / Integra',
+  gpu_4gb: 'GPU 4 GB',
+  gpu_6_8gb: 'GPU 6–8 GB',
+  gpu_12gb_plus: 'GPU 12 GB+',
+};
+
+function formatDetectedGpu(detected: DetectedHardware): string {
+  if (detected.is_apple_silicon) {
+    const base = detected.gpu_name?.trim() || 'Apple Silicon';
+    if (detected.vram_total_mb && detected.vram_total_mb > 0) {
+      return `${base} · ${(detected.vram_total_mb / 1024).toFixed(1)} GB VRAM`;
+    }
+    return base;
+  }
+  if (detected.is_integrated || !detected.gpu_name) {
+    return 'CPU / Zintegrowana GPU';
+  }
+  if (detected.vram_total_mb && detected.vram_total_mb > 0) {
+    return `${detected.gpu_name} · ${(detected.vram_total_mb / 1024).toFixed(1)} GB VRAM`;
+  }
+  return detected.gpu_name;
+}
+
+function formatRamGb(ramGb: number): string {
+  if (!Number.isFinite(ramGb) || ramGb <= 0) return '—';
+  const rounded = Math.round(ramGb * 10) / 10;
+  return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)} GB`;
+}
+
+function formatCpuCores(cores: number): string {
+  if (!Number.isFinite(cores) || cores <= 0) return '—';
+  if (cores === 1) return '1 rdzeń';
+  const mod10 = cores % 10;
+  const mod100 = cores % 100;
+  if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) {
+    return `${cores} rdzenie`;
+  }
+  return `${cores} rdzeni`;
+}
 
 const FALLBACK_ASR_PROFILES: ASRProfileInfo[] = [
   {
@@ -46,6 +102,12 @@ interface SettingsPageProps {
   modelsConfig: ModelsConfigResponse | null;
   healthLoading: boolean;
   onRefreshHealth: () => void;
+  hardwareStatus: HardwareStatusResponse | null;
+  hardwareLoading: boolean;
+  hardwareUpdating: boolean;
+  onLoadHardware: () => void;
+  onRefreshHardware: () => void;
+  onSelectHardwareOverride: (override: HardwareOverride) => void;
   defaultAsrProfile: ASRProfileId;
   onSelectDefaultAsrProfile: (profile: ASRProfileId) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
@@ -63,6 +125,12 @@ export function SettingsPage({
   modelsConfig,
   healthLoading,
   onRefreshHealth,
+  hardwareStatus,
+  hardwareLoading,
+  hardwareUpdating,
+  onLoadHardware,
+  onRefreshHardware,
+  onSelectHardwareOverride,
   defaultAsrProfile,
   onSelectDefaultAsrProfile,
   onNotify,
@@ -76,6 +144,14 @@ export function SettingsPage({
   const [asrLoading, setAsrLoading] = useState(false);
   const [requestingDownload, setRequestingDownload] = useState<ASRProfileId | null>(null);
   const prevDownloadingRef = useRef<ASRProfileId | null>(null);
+  const hwRequestedRef = useRef(false);
+
+  useEffect(() => {
+    if (!hardwareStatus && !hardwareLoading && !hwRequestedRef.current) {
+      hwRequestedRef.current = true;
+      onLoadHardware();
+    }
+  }, [hardwareStatus, hardwareLoading, onLoadHardware]);
 
   const refreshAsrStatus = useCallback(
     async (silent = false) => {
@@ -263,7 +339,160 @@ export function SettingsPage({
           </div>
         </section>
 
-        {/* Section 2: Środowisko lokalne (Ollama) */}
+        {/* Section 2: Profil sprzętowy i optymalizacja */}
+        <section className="editorial-card p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
+            <div className="flex items-center gap-2.5">
+              <Cpu className="h-4 w-4 text-[var(--ink-secondary)]" />
+              <div>
+                <h3 className="text-sm font-semibold uppercase tracking-wider text-[var(--ink)]">
+                  Profil sprzętowy i optymalizacja
+                </h3>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  Automatyczne dopasowanie parametrów LLM, wielkości fragmentów i embeddingów do GPU/RAM.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onRefreshHardware}
+              disabled={hardwareLoading || hardwareUpdating}
+              className="btn-editorial-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium self-start sm:self-auto cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${hardwareLoading ? 'animate-spin' : ''}`} />
+              Wykryj ponownie
+            </button>
+          </div>
+
+          {/* Detected Hardware Summary Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-6 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                Wykryty sprzęt (GPU)
+              </p>
+              <p
+                className="mt-1 text-sm font-semibold text-[var(--ink)] truncate"
+                title={
+                  hardwareStatus?.detected.gpu_name
+                    ? hardwareStatus.detected.gpu_name
+                    : undefined
+                }
+              >
+                {hardwareStatus
+                  ? formatDetectedGpu(hardwareStatus.detected)
+                  : hardwareLoading
+                    ? 'Wykrywanie...'
+                    : '—'}
+              </p>
+            </div>
+
+            <div className="sm:col-span-3 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                Pamięć RAM
+              </p>
+              <p className="mt-1 font-mono text-xs font-medium text-[var(--ink)]">
+                {hardwareStatus ? formatRamGb(hardwareStatus.detected.ram_total_gb) : '—'}
+              </p>
+            </div>
+
+            <div className="sm:col-span-3 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                Procesor (CPU)
+              </p>
+              <p className="mt-1 font-mono text-xs font-medium text-[var(--ink)]">
+                {hardwareStatus ? formatCpuCores(hardwareStatus.detected.cpu_cores) : '—'}
+              </p>
+            </div>
+          </div>
+
+          {/* Profile Override Selector */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                Aktywny profil wydajności
+              </h4>
+              {hardwareStatus && (
+                <span className="rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--ink)]">
+                  {hardwareStatus.override === 'auto'
+                    ? `Auto · ${HARDWARE_TIER_LABELS[hardwareStatus.effective_tier]}`
+                    : `Ręczny · ${HARDWARE_TIER_LABELS[hardwareStatus.effective_tier]}`}
+                </span>
+              )}
+            </div>
+
+            <div
+              role="group"
+              aria-label="Wybór profilu sprzętowego"
+              className="grid grid-cols-2 sm:grid-cols-5 gap-1.5"
+            >
+              {HARDWARE_PROFILE_OPTIONS.map((opt) => {
+                const currentOverride = hardwareStatus?.override ?? 'auto';
+                const isSelected = currentOverride === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    disabled={hardwareUpdating || hardwareLoading || !hardwareStatus}
+                    onClick={() => {
+                      if (!isSelected) {
+                        onSelectHardwareOverride(opt.id);
+                      }
+                    }}
+                    className={`rounded-[4px] border px-2.5 py-2 text-xs font-medium transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                      isSelected
+                        ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)] border-[var(--cta-bg)]'
+                        : 'bg-[var(--surface)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Active Effective Tuning Summary Row */}
+          {hardwareStatus && (
+            <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs">
+              <p className="font-mono text-[11px] text-[var(--ink)]">
+                Kontekst: <span className="font-semibold">{hardwareStatus.tuning.chat_num_ctx} tok</span>
+                {' · '}
+                Chunk: <span className="font-semibold">{hardwareStatus.tuning.chunk_target_tokens} tok</span>
+                {' · '}
+                Embeddingi:{' '}
+                <span className="font-semibold">
+                  {hardwareStatus.tuning.embed_num_gpu === 0 ? 'CPU' : 'GPU'}
+                </span>
+                {hardwareStatus.tuning.chat_num_thread !== null && (
+                  <>
+                    {' · '}
+                    Wątki CPU:{' '}
+                    <span className="font-semibold">{hardwareStatus.tuning.chat_num_thread}</span>
+                  </>
+                )}
+              </p>
+              <p className="text-[11px] text-[var(--ink-muted)]">
+                Zalecane:{' '}
+                <span className="font-medium text-[var(--ink-secondary)]">
+                  {getShortModelLabelById(
+                    hardwareStatus.tuning.recommended_model_profile,
+                    modelsConfig?.profiles,
+                  )}
+                </span>
+                {' · '}
+                <span className="font-medium text-[var(--ink-secondary)]">
+                  {hardwareStatus.tuning.recommended_speed_mode === 'fast'
+                    ? 'Szybki'
+                    : 'Dokładny'}
+                </span>
+              </p>
+            </div>
+          )}
+        </section>
+
+        {/* Section 3: Środowisko lokalne (Ollama) */}
         <section className="editorial-card p-6 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
             <div className="flex items-center gap-2.5">

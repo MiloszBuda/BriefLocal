@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from backend.app.llm.client import LLMClient, LLMError, LLMValidationError
+from backend.app.llm.client import LLMClient, LLMError, LLMValidationError, invoke_chat_json
 from backend.app.models.schemas import (
     ActionItem,
     BulletItem,
@@ -745,6 +745,7 @@ async def _generate_fast_executive_summary(
     num_ctx: int = 4096,
     think: bool | None = None,
     num_gpu: int | None = None,
+    num_thread: int | None = None,
 ) -> str:
     """Generate a crisp 2-3 sentence executive summary via a tiny 1-field chat_json call.
 
@@ -779,7 +780,8 @@ async def _generate_fast_executive_summary(
     )
 
     try:
-        result = await llm.chat_json(
+        result = await invoke_chat_json(
+            llm,
             [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -790,6 +792,7 @@ async def _generate_fast_executive_summary(
             model=model,
             think=think,
             num_gpu=num_gpu,
+            num_thread=num_thread,
             num_predict=_FAST_SUMMARY_NUM_PREDICT,
         )
     except LLMError:
@@ -948,6 +951,7 @@ async def synthesize_minutes(
     num_ctx: int = 4096,
     think: bool | None = None,
     num_gpu: int | None = None,
+    num_thread: int | None = None,
     fast_synthesis: bool = True,
 ) -> MinutesDocument:
     """Synthesize a structured 6-section MinutesDocument strictly from selected facts."""
@@ -977,6 +981,7 @@ async def synthesize_minutes(
             num_ctx=num_ctx,
             think=think,
             num_gpu=num_gpu,
+            num_thread=num_thread,
         )
         return _materialize_minutes_document(
             selected_facts,
@@ -1021,7 +1026,8 @@ async def synthesize_minutes(
     )
 
     try:
-        payload = await llm.chat_json(
+        payload = await invoke_chat_json(
+            llm,
             [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -1032,6 +1038,7 @@ async def synthesize_minutes(
             model=model,
             think=think,
             num_gpu=num_gpu,
+            num_thread=num_thread,
         )
     except LLMValidationError:
         payload = _SynthesizedMinutesPayload(

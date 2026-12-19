@@ -687,7 +687,7 @@ export function UploadPanel({
                         id: 'fast',
                         label: 'Szybki',
                         badge: 'domyślny',
-                        subtitle: 'Najlepszy dla 4 GB VRAM (~1–2 min)',
+                        subtitle: 'Zalecany dla CPU / 4–8 GB VRAM',
                       },
                       {
                         id: 'accurate',

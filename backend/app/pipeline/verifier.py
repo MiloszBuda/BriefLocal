@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from backend.app.llm.client import LLMClient
+from backend.app.llm.client import LLMClient, invoke_chat_json
 from backend.app.models.schemas import (
     ActionItem,
     BulletItem,
@@ -485,6 +485,7 @@ async def _run_llm_faithfulness_stage2(
     num_ctx: int,
     think: bool | None,
     num_gpu: int | None = None,
+    num_thread: int | None = None,
     selective: bool = True,
     source_fact_texts: Collection[str] | None = None,
 ) -> tuple[MinutesDocument, int, int]:
@@ -585,7 +586,8 @@ async def _run_llm_faithfulness_stage2(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": "\n\n".join(blocks)},
         ]
-        result = await llm.chat_json(
+        result = await invoke_chat_json(
+            llm,
             messages,
             _BatchVerificationResult,
             temperature=0.05,
@@ -593,6 +595,7 @@ async def _run_llm_faithfulness_stage2(
             model=model,
             think=think,
             num_gpu=num_gpu,
+            num_thread=num_thread,
         )
         for judgment in result.judgments:
             if 1 <= judgment.idx <= len(batch):
@@ -653,6 +656,7 @@ async def verify_minutes_document(
     num_ctx: int = 4096,
     think: bool | None = None,
     num_gpu: int | None = None,
+    num_thread: int | None = None,
     source_fact_texts: Collection[str] | None = None,
 ) -> tuple[MinutesDocument, dict[str, Any]]:
     """Run 2-stage verification (deterministic Stage 1 + Stage 1.5 + optional LLM Stage 2)."""
@@ -677,6 +681,7 @@ async def verify_minutes_document(
                 num_ctx=num_ctx,
                 think=think,
                 num_gpu=num_gpu,
+                num_thread=num_thread,
                 selective=selective,
                 source_fact_texts=source_fact_texts,
             )

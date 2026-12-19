@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, TypeVar
 from urllib.parse import urlparse
 
@@ -12,9 +13,11 @@ from pydantic import BaseModel, ValidationError
 from backend.app.config import DEFAULT_EMBEDDING_MODEL, LOOPBACK_HOSTS, MODEL_PROFILES
 
 from .client import (
+    _UNSET,
     LLMConnectionError,
     LLMError,
     LLMValidationError,
+    _UnsetType,
     extract_json_payload,
     strip_thinking_tags,
 )
@@ -84,6 +87,9 @@ class OllamaClient:
         self.chat_json_calls: int = 0
         self.chat_text_calls: int = 0
         self.embed_calls: int = 0
+        self._model_sizes_cache: dict[str, float] | None = None
+        self._model_sizes_cached_at: float = 0.0
+        self._model_sizes_ttl_sec: float = 30.0
         self._external_client = http_client is not None
         self._client = http_client or httpx.AsyncClient(
             base_url=self.base_url,
@@ -165,13 +171,16 @@ class OllamaClient:
         num_ctx: int,
         json_schema: dict[str, Any] | None = None,
         think: bool | None = None,
-        num_gpu: int | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
+        num_thread: int | None = None,
         num_predict: int | None = None,
     ) -> str:
         resolved_num_predict = (
             self.default_num_predict if num_predict is None else num_predict
         )
-        resolved_num_gpu = self.default_num_gpu if num_gpu is None else num_gpu
+        resolved_num_gpu: int | None = (
+            self.default_num_gpu if isinstance(num_gpu, _UnsetType) else num_gpu
+        )
         options: dict[str, Any] = {
             "temperature": temperature,
             "num_ctx": num_ctx,
@@ -180,6 +189,8 @@ class OllamaClient:
             options["num_predict"] = resolved_num_predict
         if resolved_num_gpu is not None:
             options["num_gpu"] = resolved_num_gpu
+        if num_thread is not None:
+            options["num_thread"] = num_thread
 
         payload: dict[str, Any] = {
             "model": model,
@@ -247,7 +258,8 @@ class OllamaClient:
         *,
         temperature: float = 0.1,
         num_ctx: int | None = None,
-        num_gpu: int | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
+        num_thread: int | None = None,
         num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
@@ -266,6 +278,7 @@ class OllamaClient:
             json_schema=schema,
             think=resolved_think,
             num_gpu=num_gpu,
+            num_thread=num_thread,
             num_predict=num_predict,
         )
 
@@ -305,6 +318,7 @@ class OllamaClient:
             json_schema=schema,
             think=resolved_think,
             num_gpu=num_gpu,
+            num_thread=num_thread,
             num_predict=num_predict,
         )
         try:
@@ -327,7 +341,8 @@ class OllamaClient:
         *,
         temperature: float = 0.2,
         num_ctx: int | None = None,
-        num_gpu: int | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
+        num_thread: int | None = None,
         num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
@@ -344,6 +359,7 @@ class OllamaClient:
             json_schema=None,
             think=resolved_think,
             num_gpu=num_gpu,
+            num_thread=num_thread,
             num_predict=num_predict,
         )
         return strip_thinking_tags(raw)
@@ -353,16 +369,20 @@ class OllamaClient:
         texts: list[str],
         *,
         model: str | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
     ) -> list[list[float]]:
         if not texts:
             return []
         self.embed_calls += 1
         resolved_model = model or self.default_embedding_model
+        resolved_embed_num_gpu: int | None = (
+            self.embed_num_gpu if isinstance(num_gpu, _UnsetType) else num_gpu
+        )
         payload: dict[str, Any] = {"model": resolved_model, "input": texts}
         if self.embed_keep_alive:
             payload["keep_alive"] = self.embed_keep_alive
-        if self.embed_num_gpu is not None:
-            payload["options"] = {"num_gpu": self.embed_num_gpu}
+        if resolved_embed_num_gpu is not None:
+            payload["options"] = {"num_gpu": resolved_embed_num_gpu}
         try:
             response = await self._client.post(
                 f"{self.base_url}/api/embed",
@@ -405,3 +425,34 @@ class OllamaClient:
         models = data.get("models") or []
         names = [str(item["name"]) for item in models if isinstance(item, dict) and "name" in item]
         return sorted(names)
+
+    async def list_model_sizes(self) -> dict[str, float]:
+        """Return installed Ollama model footprints in GiB keyed by model name (briefly cached)."""
+        now = time.monotonic()
+        if (
+            self._model_sizes_cache is not None
+            and (now - self._model_sizes_cached_at) < self._model_sizes_ttl_sec
+        ):
+            return dict(self._model_sizes_cache)
+
+        try:
+            response = await self._client.get(f"{self.base_url}/api/tags", timeout=5.0)
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise LLMConnectionError(
+                f"Ollama /api/tags failed at {self.base_url}: {_format_httpx_error(exc)}"
+            ) from exc
+
+        data = response.json()
+        models = data.get("models") or []
+        sizes: dict[str, float] = {}
+        for item in models:
+            if not isinstance(item, dict) or "name" not in item:
+                continue
+            raw_size = item.get("size")
+            if isinstance(raw_size, (int, float)) and raw_size > 0:
+                sizes[str(item["name"])] = round(float(raw_size) / (1024**3), 2)
+
+        self._model_sizes_cache = dict(sizes)
+        self._model_sizes_cached_at = now
+        return sizes

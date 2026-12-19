@@ -202,6 +202,40 @@ export interface ASRDownloadResponse {
   downloaded: boolean;
 }
 
+export type HardwareTier = 'cpu_igpu' | 'gpu_4gb' | 'gpu_6_8gb' | 'gpu_12gb_plus';
+export type HardwareOverride = 'auto' | HardwareTier;
+
+export interface DetectedHardware {
+  tier: HardwareTier;
+  gpu_name: string | null;
+  gpu_vendor: string | null;
+  is_integrated: boolean;
+  is_apple_silicon: boolean;
+  vram_total_mb: number | null;
+  vram_free_mb: number | null;
+  ram_total_gb: number;
+  cpu_cores: number;
+}
+
+export interface HardwareTuning {
+  tier: HardwareTier;
+  label: string;
+  chat_num_ctx: number;
+  chunk_target_tokens: number;
+  embed_num_gpu: number | null;
+  chat_num_thread: number | null;
+  recommended_model_profile: string;
+  recommended_speed_mode: 'fast' | 'thorough';
+  recommended_asr_profile: ASRProfileId;
+}
+
+export interface HardwareStatusResponse {
+  detected: DetectedHardware;
+  override: HardwareOverride;
+  effective_tier: HardwareTier;
+  tuning: HardwareTuning;
+}
+
 export interface MinutesRunSummary {
   id: string;
   meeting_id?: string;

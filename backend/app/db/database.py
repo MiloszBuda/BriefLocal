@@ -133,6 +133,11 @@ CREATE TABLE IF NOT EXISTS minutes_runs (
 
 CREATE INDEX IF NOT EXISTS idx_minutes_runs_meeting
     ON minutes_runs (meeting_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 

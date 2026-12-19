@@ -7,6 +7,8 @@ import type {
   GenerateMinutesRequest,
   GlossaryTerm,
   GlossaryTermPayload,
+  HardwareOverride,
+  HardwareStatusResponse,
   HealthResponse,
   MeetingDetail,
   MeetingSummary,
@@ -172,6 +174,24 @@ export const apiClient = {
 
   getModelsConfig(): Promise<ModelsConfigResponse> {
     return request<ModelsConfigResponse>('/api/config/models');
+  },
+
+  // Hardware Detection & Adaptive Profile
+  getHardwareStatus(): Promise<HardwareStatusResponse> {
+    return request<HardwareStatusResponse>('/api/hardware');
+  },
+
+  setHardwareOverride(override: HardwareOverride): Promise<HardwareStatusResponse> {
+    return request<HardwareStatusResponse>('/api/hardware', {
+      method: 'PUT',
+      body: JSON.stringify({ override }),
+    });
+  },
+
+  refreshHardwareStatus(): Promise<HardwareStatusResponse> {
+    return request<HardwareStatusResponse>('/api/hardware/refresh', {
+      method: 'POST',
+    });
   },
 
   // Local ASR (Whisper)

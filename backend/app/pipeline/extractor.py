@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.app.llm.client import LLMClient
+from backend.app.llm.client import LLMClient, invoke_chat_json
 from backend.app.models.schemas import Chunk, ExtractedFact, FactType, GlossaryTerm
 
 _CODE_CLEAN_RE = re.compile(r"U\d{3,4}", flags=re.IGNORECASE)
@@ -446,6 +446,7 @@ async def extract_chunk_facts(
     model: str,
     num_ctx: int = 4096,
     num_gpu: int | None = None,
+    num_thread: int | None = None,
 ) -> list[ExtractedFact]:
     """Extract role-agnostic structured facts from a single transcript chunk."""
     if not chunk.text.strip() or not chunk.utterance_codes:
@@ -496,7 +497,8 @@ async def extract_chunk_facts(
         f"Transcript chunk:\n{chunk.text}"
     )
 
-    response = await llm.chat_json(
+    response = await invoke_chat_json(
+        llm,
         [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -505,6 +507,7 @@ async def extract_chunk_facts(
         temperature=0.05,
         num_ctx=num_ctx,
         num_gpu=num_gpu,
+        num_thread=num_thread,
         model=model,
     )
 
@@ -561,9 +564,10 @@ async def extract_meeting_facts(
     model: str,
     num_ctx: int = 4096,
     num_gpu: int | None = None,
+    num_thread: int | None = None,
     on_progress: Callable[[int, int], Awaitable[None]] | None = None,
 ) -> list[ExtractedFact]:
-    """Run sequential Map extraction across all chunks to stay VRAM-safe on 4 GB GPUs."""
+    """Run sequential Map extraction across all chunks to stay VRAM-safe across all tiers."""
     total = len(chunks)
     if total == 0:
         return []
@@ -577,6 +581,7 @@ async def extract_meeting_facts(
             model=model,
             num_ctx=num_ctx,
             num_gpu=num_gpu,
+            num_thread=num_thread,
         )
         all_facts.extend(chunk_facts)
         if on_progress is not None:
