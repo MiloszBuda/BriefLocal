@@ -20,9 +20,9 @@ export interface HalftonePalette {
   /** Primary micro-accent (citation chips, active indicators) */
   accent: string;
   accentRgb: string;
-  /** Subtle high-legibility translucent gradient scrim over the crisp sidebar dots */
+  /** Light soothing translucent base wash over the gently blurred sidebar halftone */
   sidebarScrim: string;
-  /** Luminous semi-transparent wash (~62-68%) over the blurred main workspace veil */
+  /** Light translucent base wash (~46%) over the dot-preserving blurred main workspace */
   canvasVeil: string;
 }
 
@@ -49,8 +49,8 @@ export const LIGHT_PALETTES: HalftonePalette[] = [
     dotColor: '#DC4238',
     accent: '#C43026',
     accentRgb: '196, 48, 38',
-    sidebarScrim: 'transparent',
-    canvasVeil: 'rgba(255, 253, 248, 0.56)',
+    sidebarScrim: 'rgba(255, 253, 248, 0.30)',
+    canvasVeil: 'rgba(255, 253, 248, 0.46)',
   },
   {
     id: 'silver-crimson',
@@ -61,8 +61,8 @@ export const LIGHT_PALETTES: HalftonePalette[] = [
     dotColor: '#F43F6E',
     accent: '#E11D48',
     accentRgb: '225, 29, 72',
-    sidebarScrim: 'transparent',
-    canvasVeil: 'rgba(236, 238, 242, 0.56)',
+    sidebarScrim: 'rgba(236, 238, 242, 0.30)',
+    canvasVeil: 'rgba(236, 238, 242, 0.46)',
   },
   {
     id: 'ice-teal',
@@ -73,8 +73,8 @@ export const LIGHT_PALETTES: HalftonePalette[] = [
     dotColor: '#1F5E66',
     accent: '#1A535C',
     accentRgb: '26, 83, 92',
-    sidebarScrim: 'transparent',
-    canvasVeil: 'rgba(240, 248, 248, 0.56)',
+    sidebarScrim: 'rgba(240, 248, 248, 0.30)',
+    canvasVeil: 'rgba(240, 248, 248, 0.46)',
   },
   {
     id: 'sand-olive',
@@ -85,8 +85,8 @@ export const LIGHT_PALETTES: HalftonePalette[] = [
     dotColor: '#5C7428',
     accent: '#4D6222',
     accentRgb: '77, 98, 34',
-    sidebarScrim: 'transparent',
-    canvasVeil: 'rgba(250, 248, 238, 0.56)',
+    sidebarScrim: 'rgba(250, 248, 238, 0.30)',
+    canvasVeil: 'rgba(250, 248, 238, 0.46)',
   },
 ];
 
@@ -100,8 +100,8 @@ export const DARK_PALETTES: HalftonePalette[] = [
     dotColor: '#9D5CE6',
     accent: '#A78BFA',
     accentRgb: '167, 139, 250',
-    sidebarScrim: 'transparent',
-    canvasVeil: 'rgba(23, 23, 28, 0.56)',
+    sidebarScrim: 'rgba(23, 23, 28, 0.26)',
+    canvasVeil: 'rgba(23, 23, 28, 0.46)',
   },
   {
     id: 'navy-cobalt',
@@ -112,8 +112,8 @@ export const DARK_PALETTES: HalftonePalette[] = [
     dotColor: '#4E80EE',
     accent: '#60A5FA',
     accentRgb: '96, 165, 250',
-    sidebarScrim: 'transparent',
-    canvasVeil: 'rgba(21, 25, 43, 0.56)',
+    sidebarScrim: 'rgba(21, 25, 43, 0.26)',
+    canvasVeil: 'rgba(21, 25, 43, 0.46)',
   },
   {
     id: 'anthracite-red',
@@ -124,8 +124,8 @@ export const DARK_PALETTES: HalftonePalette[] = [
     dotColor: '#DF4A3A',
     accent: '#F06454',
     accentRgb: '240, 100, 84',
-    sidebarScrim: 'transparent',
-    canvasVeil: 'rgba(24, 23, 24, 0.56)',
+    sidebarScrim: 'rgba(24, 23, 24, 0.26)',
+    canvasVeil: 'rgba(24, 23, 24, 0.46)',
   },
   {
     id: 'graphite-mono',
@@ -136,8 +136,8 @@ export const DARK_PALETTES: HalftonePalette[] = [
     dotColor: '#52525B',
     accent: '#D4D4D8',
     accentRgb: '212, 212, 216',
-    sidebarScrim: 'transparent',
-    canvasVeil: 'rgba(20, 20, 23, 0.56)',
+    sidebarScrim: 'rgba(20, 20, 23, 0.26)',
+    canvasVeil: 'rgba(20, 20, 23, 0.46)',
   },
 ];
 

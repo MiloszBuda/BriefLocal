@@ -312,9 +312,10 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
     const height = 84;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const drawOpts = {
-      spacing: 3.8,
-      minRadius: 0.22,
-      maxRadius: 1.35,
+      spacing: 3.2,
+      minRadius: 0.2,
+      maxRadius: 1.0,
+      dotAlpha: 0.68,
     };
 
     const canvas = previewCanvasRef.current;
@@ -330,12 +331,17 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
 
     const blurCanvas = blurredPreviewCanvasRef.current;
     if (blurCanvas) {
-      blurCanvas.width = width;
-      blurCanvas.height = height;
+      blurCanvas.width = Math.floor(width * dpr);
+      blurCanvas.height = Math.floor(height * dpr);
       const bctx = blurCanvas.getContext('2d');
       if (bctx) {
-        bctx.setTransform(1, 0, 0, 1, 0, 0);
-        drawHalftonePattern(bctx, width, height, palette, drawOpts);
+        if (canvas) {
+          bctx.setTransform(1, 0, 0, 1, 0, 0);
+          bctx.drawImage(canvas, 0, 0);
+        } else {
+          bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          drawHalftonePattern(bctx, width, height, palette, drawOpts);
+        }
       }
     }
   }, [palette]);
@@ -363,13 +369,14 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
           ref={previewCanvasRef}
           aria-hidden="true"
           className="absolute inset-0 w-full h-full block pointer-events-none"
+          style={{ filter: 'blur(0.5px)' }}
         />
         <div className="absolute inset-0 flex">
-          {/* Left: crisp sidebar strip revealing sharp fine halftone dots + frosted mini pills */}
+          {/* Left: softly blurred sidebar strip with subtle soothing scrim + frosted mini pills */}
           <div
             className="w-[32%] h-full border-r p-1.5 flex flex-col justify-between"
             style={{
-              background: 'transparent',
+              background: palette.sidebarScrim,
               borderColor: dividerColor,
             }}
           >
@@ -403,7 +410,7 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
             />
           </div>
 
-          {/* Right: strongly blurred continuous workspace + opaque matte card */}
+          {/* Right: dot-preserving softly blurred continuous workspace + opaque matte card */}
           <div className="relative flex-1 h-full overflow-hidden p-2.5 flex items-center justify-center">
             <canvas
               ref={blurredPreviewCanvasRef}
@@ -412,7 +419,7 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
               style={{
                 left: '-47%',
                 width: '147%',
-                filter: 'blur(6px) saturate(0.72)',
+                filter: 'blur(1.6px) saturate(0.75)',
               }}
             />
             <div

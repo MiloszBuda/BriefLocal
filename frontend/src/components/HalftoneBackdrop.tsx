@@ -5,14 +5,16 @@ export interface HalftoneDrawOptions {
   spacing?: number;
   minRadius?: number;
   maxRadius?: number;
+  /** Dot fill opacity (0–1) for a lighter, airier micro-halftone grain */
+  dotAlpha?: number;
   /** Optional overscan margin in CSS px so blurred edges sample real pattern without fading */
   overscan?: number;
 }
 
-const BLUR_OVERSCAN_PX = 40;
+const BLUR_OVERSCAN_PX = 16;
 
 /**
- * Renders a crisp vector-like halftone circular dot gradient onto a 2D canvas context.
+ * Renders a delicate micro-halftone circular dot gradient onto a 2D canvas context.
  * Fine dense circles anchor along the bottom-left / left sidebar edge with a gentle
  * organic diagonal wave curve, smoothly scaling down to pinpoint dots and clean open
  * solid space toward the top-right.
@@ -26,15 +28,20 @@ export function drawHalftonePattern(
 ): void {
   if (width <= 0 || height <= 0) return;
 
-  const spacing = options.spacing ?? 9;
-  const minRadius = options.minRadius ?? 0.42;
-  const maxRadius = options.maxRadius ?? 2.9;
+  const spacing = options.spacing ?? 6.5;
+  const minRadius = options.minRadius ?? 0.35;
+  const maxRadius = options.maxRadius ?? 2.0;
+  const dotAlpha = options.dotAlpha ?? 0.68;
   const overscan = options.overscan ?? 0;
 
+  ctx.save();
+
   // Clean luminous solid base fill (covering any overscan padding)
+  ctx.globalAlpha = 1;
   ctx.fillStyle = palette.base;
   ctx.fillRect(-overscan, -overscan, width + overscan * 2, height + overscan * 2);
 
+  ctx.globalAlpha = dotAlpha;
   ctx.fillStyle = palette.dotColor;
   ctx.beginPath();
 
@@ -72,6 +79,7 @@ export function drawHalftonePattern(
   }
 
   ctx.fill();
+  ctx.restore();
 }
 
 interface HalftoneBackdropProps {
@@ -81,20 +89,22 @@ interface HalftoneBackdropProps {
 }
 
 /**
- * Dual-layer continuous halftone backdrop:
- * - Layer 1 (z-0, full viewport): retina-sharp, unblurred fine halftone dots visible behind the sidebar.
- * - Layer 2 (z-[1], clipped to x >= sidebarWidthPx): synced overscanned copy of the exact same halftone
- *   field strongly blurred (22px) & gently desaturated with a soft luminous wash — 100% browser-proof
- *   (immune to Chromium scrolling backdrop-filter quirks) with exact spatial continuity across the seam.
+ * Dual-layer continuous micro-halftone backdrop:
+ * - Layer 1 (z-0, full viewport): gently softened (blur 1.1px) fine halftone dots behind the
+ *   sidebar, paired with the subtle `--sidebar-scrim` veil on `.sidebar-surface`.
+ * - Layer 2 (z-[1], clipped to x >= sidebarWidthPx): pixel-synced overscanned copy of the exact
+ *   same halftone field with a gentle dot-preserving blur (blur 3px, saturate 0.75) and light
+ *   `--canvas-veil` wash — preserving softly visible dots with exact spatial continuity across
+ *   the `--sidebar-divider` seam.
  */
 export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropProps) {
-  const sharpCanvasRef = useRef<HTMLCanvasElement>(null);
+  const sidebarCanvasRef = useRef<HTMLCanvasElement>(null);
   const blurredCanvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
-    const sharpCanvas = sharpCanvasRef.current;
+    const sidebarCanvas = sidebarCanvasRef.current;
     const blurredCanvas = blurredCanvasRef.current;
-    if (!sharpCanvas || !blurredCanvas) return;
+    if (!sidebarCanvas || !blurredCanvas) return;
 
     let rafId = 0;
 
@@ -103,43 +113,44 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
       const height = window.innerHeight;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-      // 1. Render retina-sharp full-viewport halftone canvas
-      const sharpW = Math.max(1, Math.floor(width * dpr));
-      const sharpH = Math.max(1, Math.floor(height * dpr));
+      const backingW = Math.max(1, Math.floor((width + BLUR_OVERSCAN_PX * 2) * dpr));
+      const backingH = Math.max(1, Math.floor((height + BLUR_OVERSCAN_PX * 2) * dpr));
 
-      if (sharpCanvas.width !== sharpW || sharpCanvas.height !== sharpH) {
-        sharpCanvas.width = sharpW;
-        sharpCanvas.height = sharpH;
+      // 1. Render overscanned micro-halftone pattern once for Layer 1 (sidebar)
+      if (sidebarCanvas.width !== backingW || sidebarCanvas.height !== backingH) {
+        sidebarCanvas.width = backingW;
+        sidebarCanvas.height = backingH;
       }
 
-      const sharpCtx = sharpCanvas.getContext('2d');
-      if (sharpCtx) {
-        sharpCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        drawHalftonePattern(sharpCtx, width, height, palette, {
-          spacing: 9,
-          minRadius: 0.42,
-          maxRadius: 2.9,
+      const sidebarCtx = sidebarCanvas.getContext('2d');
+      if (sidebarCtx) {
+        sidebarCtx.setTransform(
+          dpr,
+          0,
+          0,
+          dpr,
+          BLUR_OVERSCAN_PX * dpr,
+          BLUR_OVERSCAN_PX * dpr,
+        );
+        drawHalftonePattern(sidebarCtx, width, height, palette, {
+          spacing: 6.5,
+          minRadius: 0.35,
+          maxRadius: 2.0,
+          dotAlpha: 0.68,
+          overscan: BLUR_OVERSCAN_PX,
         });
       }
 
-      // 2. Render overscanned synced canvas for strongly-blurred main workspace layer
-      const blurW = Math.max(1, width + BLUR_OVERSCAN_PX * 2);
-      const blurH = Math.max(1, height + BLUR_OVERSCAN_PX * 2);
-
-      if (blurredCanvas.width !== blurW || blurredCanvas.height !== blurH) {
-        blurredCanvas.width = blurW;
-        blurredCanvas.height = blurH;
+      // 2. Copy bit-for-bit identical field to Layer 2 (main workspace) for exact seam continuity
+      if (blurredCanvas.width !== backingW || blurredCanvas.height !== backingH) {
+        blurredCanvas.width = backingW;
+        blurredCanvas.height = backingH;
       }
 
       const blurCtx = blurredCanvas.getContext('2d');
       if (blurCtx) {
-        blurCtx.setTransform(1, 0, 0, 1, BLUR_OVERSCAN_PX, BLUR_OVERSCAN_PX);
-        drawHalftonePattern(blurCtx, width, height, palette, {
-          spacing: 9,
-          minRadius: 0.42,
-          maxRadius: 2.9,
-          overscan: BLUR_OVERSCAN_PX,
-        });
+        blurCtx.setTransform(1, 0, 0, 1, 0, 0);
+        blurCtx.drawImage(sidebarCanvas, 0, 0);
       }
     };
 
@@ -158,14 +169,26 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
 
   return (
     <>
-      {/* Layer 1: Crisp unblurred fine halftone dots behind sidebar */}
-      <canvas
-        ref={sharpCanvasRef}
+      {/* Layer 1: Gently blurred fine micro-halftone dots behind sidebar */}
+      <div
         aria-hidden="true"
-        className="fixed inset-0 w-screen h-screen pointer-events-none z-0 block"
-      />
+        className="fixed inset-0 overflow-hidden pointer-events-none z-0"
+        style={{ backgroundColor: palette.base }}
+      >
+        <canvas
+          ref={sidebarCanvasRef}
+          className="absolute block pointer-events-none"
+          style={{
+            top: `-${BLUR_OVERSCAN_PX}px`,
+            left: `-${BLUR_OVERSCAN_PX}px`,
+            width: `calc(100vw + ${BLUR_OVERSCAN_PX * 2}px)`,
+            height: `calc(100vh + ${BLUR_OVERSCAN_PX * 2}px)`,
+            filter: 'blur(1.1px)',
+          }}
+        />
+      </div>
 
-      {/* Layer 2: Strongly blurred & softly veiled continuous field behind main workspace */}
+      {/* Layer 2: Dot-preserving softly blurred & lightly veiled continuous field behind main workspace */}
       <div
         aria-hidden="true"
         className="fixed top-0 right-0 bottom-0 overflow-hidden pointer-events-none z-[1]"
@@ -182,7 +205,7 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
             left: `-${sidebarWidthPx + BLUR_OVERSCAN_PX}px`,
             width: `calc(100vw + ${BLUR_OVERSCAN_PX * 2}px)`,
             height: `calc(100vh + ${BLUR_OVERSCAN_PX * 2}px)`,
-            filter: 'blur(22px) saturate(0.72)',
+            filter: 'blur(3px) saturate(0.75)',
             willChange: 'transform',
           }}
         />
