@@ -13,9 +13,12 @@ from backend.app.models.schemas import Chunk, ExtractedFact, GlossaryTerm, RoleP
 
 from .extractor import (
     ChunkExtractionResponse,
+    _expand_terse_fragment,
     _normalize_optional_str,
     _normalize_tags,
+    extract_action_owner_and_deadline,
     format_glossary_for_prompt,
+    parse_chunk_speakers_and_texts,
     sanitize_utterance_codes,
 )
 from .reducer import lexical_jaccard
@@ -151,6 +154,10 @@ async def run_role_deep_scan(
         "the target role that are NOT already covered by the existing base facts list.\n"
         "Strict rules:\n"
         "- Do NOT repeat facts already present in the base facts list.\n"
+        "- Every `content` MUST be a complete, self-contained statement with context — NEVER emit "
+        "a bare date, bare number, or bare currency amount.\n"
+        "- For any `action_item`, ALWAYS extract `owner` and `deadline` whenever stated (null only "
+        "if absent).\n"
         "- Cite ONLY utterance codes verbatim from this chunk.\n"
         "- Include a short verbatim `quote` proving the fact.\n"
         "- If nothing new and role-relevant is found, return an empty `facts` list.\n"
@@ -161,6 +168,7 @@ async def run_role_deep_scan(
     for chunk in selected_chunks:
         valid_codes = {code.upper() for code in chunk.utterance_codes}
         codes_preview = ", ".join(chunk.utterance_codes)
+        chunk_speakers = parse_chunk_speakers_and_texts(chunk.text)
         user_prompt = (
             f"Target role: {role.name}\n"
             f"Focus topics: {focus_str}\n"
@@ -183,23 +191,40 @@ async def run_role_deep_scan(
         )
 
         for idx, raw in enumerate(response.facts):
-            content = raw.content.strip()
-            if not content:
+            raw_content = raw.content.strip()
+            if not raw_content:
                 continue
             codes = sanitize_utterance_codes(raw.utterance_codes, valid_codes)
             if not codes:
                 continue
+            quote = raw.quote.strip()
+            content = _expand_terse_fragment(raw_content, quote)
+            owner = _normalize_optional_str(raw.owner)
+            deadline = _normalize_optional_str(raw.deadline)
+            if raw.fact_type == "action_item" and (owner is None or deadline is None):
+                speaker_name: str | None = None
+                utt_text = ""
+                if len(codes) == 1 and codes[0] in chunk_speakers:
+                    speaker_name, utt_text = chunk_speakers[codes[0]]
+                inferred_owner, inferred_deadline = extract_action_owner_and_deadline(
+                    content,
+                    quote,
+                    speaker=speaker_name,
+                    utterance_text=utt_text,
+                )
+                owner = owner or inferred_owner
+                deadline = deadline or inferred_deadline
             candidate = ExtractedFact(
                 id=f"deep-c{chunk.chunk_index}-{idx:02d}-{uuid.uuid4().hex[:8]}",
                 scope="role_deep_scan",
                 role_hash=role_hash,
                 fact_type=raw.fact_type,
                 content=content,
-                owner=_normalize_optional_str(raw.owner),
-                deadline=_normalize_optional_str(raw.deadline),
+                owner=owner,
+                deadline=deadline,
                 topic_tags=_normalize_tags(raw.topic_tags),
                 utterance_codes=codes,
-                quote=raw.quote.strip(),
+                quote=quote,
                 base_global_importance=max(0.0, min(1.0, float(raw.base_global_importance))),
             )
             if _is_duplicate_of_existing(candidate, existing_pool):

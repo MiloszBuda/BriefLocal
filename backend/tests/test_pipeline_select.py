@@ -34,6 +34,8 @@ from backend.app.pipeline.scorer import (
 )
 from backend.app.pipeline.selector import SelectedFact, select_facts_with_quotas
 from backend.app.pipeline.synthesizer import (
+    _is_prompt_echo_or_placeholder,
+    _reconcile_minutes_document,
     _SynthesizedActionItem,
     _SynthesizedBullet,
     _SynthesizedMinutesPayload,
@@ -544,6 +546,213 @@ async def test_synthesize_minutes_preserves_provenance_and_deep_scan_flag() -> N
     assert doc.decisions[0].inclusion_reason == "both"
     assert doc.action_items[0].owner == "Marek"
     assert doc.action_items[0].deadline == "piątek"
+
+
+def test_synthesizer_json_schemas_require_all_properties() -> None:
+    for schema_cls in (_SynthesizedBullet, _SynthesizedActionItem, _SynthesizedMinutesPayload):
+        schema = schema_cls.model_json_schema()
+        props = set(schema["properties"].keys())
+        assert set(schema["required"]) == props
+
+    payload_schema = _SynthesizedMinutesPayload.model_json_schema()
+    assert {
+        "executive_summary",
+        "for_you",
+        "decisions",
+        "action_items",
+        "risks_and_questions",
+        "other_topics",
+    }.issubset(set(payload_schema["required"]))
+    bullet_def = payload_schema["$defs"]["_SynthesizedBullet"]
+    assert {"fact_ids", "text", "fact_type", "topic_tags", "utterance_codes"}.issubset(
+        set(bullet_def["required"])
+    )
+    action_def = payload_schema["$defs"]["_SynthesizedActionItem"]
+    assert {"fact_ids", "utterance_codes", "owner", "task", "deadline"}.issubset(
+        set(action_def["required"])
+    )
+
+
+def test_reconcile_rejects_prompt_echo_unmatched_and_backfills_action_fields() -> None:
+    role = _dev_role()
+    selected = [
+        SelectedFact(
+            fact=ExtractedFact(
+                id="f-dec",
+                fact_type="decision",
+                content=(
+                    "Wdrażamy PgBouncer i indeks złożony na tabeli transactions przed piątkiem."
+                ),
+                topic_tags=["PgBouncer", "PostgreSQL"],
+                utterance_codes=["U006"],
+            ),
+            global_importance=0.92,
+            role_relevance=0.88,
+            inclusion_reason="both",
+            in_for_you=True,
+            section_hint="decisions",
+        ),
+        SelectedFact(
+            fact=ExtractedFact(
+                id="f-act",
+                fact_type="action_item",
+                content=(
+                    "Kasia (Sales) wyśle do FinPay zaktualizowany harmonogram rolloutu "
+                    "do jutra do 12:00."
+                ),
+                owner=None,
+                deadline=None,
+                topic_tags=["FinPay"],
+                utterance_codes=["U009"],
+            ),
+            global_importance=0.86,
+            role_relevance=0.60,
+            inclusion_reason="global_quota",
+            in_for_you=False,
+            section_hint="action_items",
+        ),
+        SelectedFact(
+            fact=ExtractedFact(
+                id="f-risk",
+                fact_type="risk",
+                content="Ryzyko braku wsparcia L2 na weekend po wdrożeniu przez urlop Tomka.",
+                topic_tags=["on-call", "SRE"],
+                utterance_codes=["U008"],
+            ),
+            global_importance=0.81,
+            role_relevance=0.75,
+            inclusion_reason="both",
+            in_for_you=True,
+            section_hint="risks_and_questions",
+        ),
+        SelectedFact(
+            fact=ExtractedFact(
+                id="f-metric",
+                fact_type="metric",
+                content="Wzrost opóźnień bazy PostgreSQL wystąpił przy obciążeniu 800 req/s.",
+                topic_tags=["PostgreSQL"],
+                utterance_codes=["U002"],
+            ),
+            global_importance=0.65,
+            role_relevance=0.40,
+            inclusion_reason="global_quota",
+            in_for_you=False,
+            section_hint="other_topics",
+        ),
+    ]
+
+    # Exact prompt-echo garbage observed from qwen3:4b plus an unmatched hallucinated bullet
+    bad_payload = _SynthesizedMinutesPayload(
+        executive_summary="2-3 concise sentences capturing meeting context and outcomes",
+        for_you=[
+            _SynthesizedBullet(
+                fact_ids=[],
+                text="top highlights marked `for_you=true` tailored to the target role",
+                utterance_codes=[],
+            ),
+            _SynthesizedBullet(
+                fact_ids=[],
+                text="Wymyślony punkt bez dopasowanego faktu i bez kodów wypowiedzi.",
+                utterance_codes=[],
+            ),
+        ],
+        decisions=[
+            _SynthesizedBullet(
+                fact_ids=[],
+                text="all decision facts",
+                utterance_codes=[],
+            ),
+            _SynthesizedBullet(
+                fact_ids=["f-dec"],
+                text="all decision facts",  # Even with valid fact_id, prompt echo MUST be dropped!
+                utterance_codes=["U006"],
+            ),
+        ],
+        action_items=[
+            _SynthesizedActionItem(
+                fact_ids=[],
+                text=(
+                    "all action_item facts with explicit `owner`, `task`, and `deadline` "
+                    "(leave null if not stated in the fact)"
+                ),
+                owner=None,
+                task="",
+                deadline=None,
+                utterance_codes=[],
+            ),
+        ],
+        risks_and_questions=[
+            _SynthesizedBullet(
+                fact_ids=[],
+                text="all risk and open_question facts",
+                utterance_codes=[],
+            ),
+        ],
+        other_topics=[
+            _SynthesizedBullet(
+                fact_ids=[],
+                text="remaining discussion_point / metric facts not already placed in `for_you`",
+                utterance_codes=[],
+            ),
+        ],
+    )
+
+    doc = _reconcile_minutes_document(
+        bad_payload,
+        selected,
+        meeting_title="Sync Q3 — Płatności BLIK One-Click (FinPay)",
+        role=role,
+        output_language="pl",
+    )
+
+    all_bullets = [
+        *doc.for_you,
+        *doc.decisions,
+        *doc.action_items,
+        *doc.risks_and_questions,
+        *doc.other_topics,
+    ]
+    assert all(b.utterance_codes for b in all_bullets)
+    assert all(not _is_prompt_echo_or_placeholder(b.text, "pl") for b in all_bullets)
+    assert "Wymyślony punkt" not in " ".join(b.text for b in all_bullets)
+
+    # Prompt-echo executive summary replaced with grounded Polish summary mentioning actual facts
+    assert "concise sentences" not in doc.executive_summary.lower()
+    assert "PgBouncer" in doc.executive_summary
+    assert "Sync Q3" in doc.executive_summary
+
+    # Action item fallback populated owner and deadline cleanly
+    assert len(doc.action_items) == 1
+    assert doc.action_items[0].owner == "Kasia (Sales)"
+    assert doc.action_items[0].deadline == "do jutra do 12:00"
+    assert doc.action_items[0].utterance_codes == ["U009"]
+
+    # English boilerplate summary is also rejected in Polish mode
+    en_boilerplate_payload = _SynthesizedMinutesPayload(
+        executive_summary=(
+            "This meeting summary covers all key decisions and action items from the discussion."
+        )
+    )
+    doc_pl = _reconcile_minutes_document(
+        en_boilerplate_payload,
+        selected,
+        meeting_title="Sync Q3",
+        role=role,
+        output_language="pl",
+    )
+    assert "This meeting summary" not in doc_pl.executive_summary
+    assert "PgBouncer" in doc_pl.executive_summary
+
+    # English mode replaces prompt-echo summary with grounded English summary
+    doc_en = _reconcile_minutes_document(
+        bad_payload,
+        selected,
+        meeting_title="Q3 Sync",
+        role=role,
+        output_language="en",
+    )
+    assert "concise sentences" not in doc_en.executive_summary.lower()
+    assert "During 'Q3 Sync'" in doc_en.executive_summary
 
 
 # ---------------------------------------------------------------------------

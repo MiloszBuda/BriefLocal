@@ -21,6 +21,7 @@ from backend.app.pipeline.deep_scan import run_role_deep_scan
 from backend.app.pipeline.extractor import (
     ChunkExtractionResponse,
     RawExtractedFact,
+    extract_action_owner_and_deadline,
     extract_chunk_facts,
     extract_meeting_facts,
 )
@@ -273,6 +274,127 @@ async def test_extractor_filters_invalid_utterance_codes_and_reports_progress() 
         model="qwen3:4b",
     )
     assert empty_res == []
+
+
+def test_extraction_json_schemas_require_all_properties() -> None:
+    fact_schema = RawExtractedFact.model_json_schema()
+    fact_props = set(fact_schema["properties"].keys())
+    assert set(fact_schema["required"]) == fact_props
+    assert {"owner", "deadline", "utterance_codes", "quote", "topic_tags"}.issubset(
+        set(fact_schema["required"])
+    )
+
+    resp_schema = ChunkExtractionResponse.model_json_schema()
+    assert set(resp_schema["required"]) == set(resp_schema["properties"].keys())
+    nested_fact = resp_schema["$defs"]["RawExtractedFact"]
+    assert set(nested_fact["required"]) == set(nested_fact["properties"].keys())
+    assert {"owner", "deadline"}.issubset(set(nested_fact["required"]))
+
+
+@pytest.mark.asyncio
+async def test_action_item_owner_deadline_fallback_and_terse_fragment_expansion() -> None:
+    # Direct helper checks (Polish & English)
+    owner, deadline = extract_action_owner_and_deadline(
+        "Kasia (Sales) wyśle do FinPay zaktualizowany harmonogram rolloutu do jutra do 12:00"
+    )
+    assert owner == "Kasia (Sales)"
+    assert deadline == "do jutra do 12:00"
+
+    en_owner, en_deadline = extract_action_owner_and_deadline(
+        "Alice will send the rollout plan by Friday at 5pm"
+    )
+    assert en_owner == "Alice"
+    assert en_deadline == "by Friday at 5pm"
+
+    # End-to-end chunk extraction fallback when a 4B model omits owner/deadline or emits bare metric
+    chunk = Chunk(
+        chunk_index=0,
+        utterance_codes=["U002", "U005", "U008", "U009"],
+        text=(
+            "[U002] [00:00:35] Marek (Tech Lead): Podczas testów obciążeniowych wykryliśmy "
+            "wzrost opóźnień bazy PostgreSQL przy 800 req/s.\n"
+            "[U005] [00:02:05] Kasia (Sales): Jeśli dowieziemy BLIK 15 października, podpiszą "
+            "aneks na 180 tys. PLN rocznie.\n"
+            "[U008] [00:03:25] Piotr (EM): To wciąż otwarte pytanie — Tomek bierze urlop, "
+            "muszę do poniedziałku ustalić zastępstwo w zespole SRE.\n"
+            "[U009] [00:03:54] Kasia (Sales): Wyślę do FinPay zaktualizowany harmonogram "
+            "rolloutu do jutra do 12:00."
+        ),
+        token_estimate=95,
+    )
+
+    llm = MockLLMClient()
+    llm.register_handler(
+        ChunkExtractionResponse,
+        lambda _msgs: ChunkExtractionResponse(
+            facts=[
+                RawExtractedFact(
+                    fact_type="action_item",
+                    content=(
+                        "Wysłać do FinPay zaktualizowany harmonogram rolloutu do jutra do 12:00."
+                    ),
+                    owner=None,
+                    deadline=None,
+                    topic_tags=["FinPay"],
+                    utterance_codes=["U009"],
+                    quote="Wyślę do FinPay zaktualizowany harmonogram rolloutu do jutra do 12:00.",
+                    base_global_importance=0.85,
+                ),
+                RawExtractedFact(
+                    fact_type="action_item",
+                    content="Ustalić zastępstwo w zespole SRE.",
+                    owner=None,
+                    deadline=None,
+                    topic_tags=["SRE"],
+                    utterance_codes=["U008"],
+                    quote="muszę do poniedziałku ustalić zastępstwo w zespole SRE",
+                    base_global_importance=0.80,
+                ),
+                RawExtractedFact(
+                    fact_type="metric",
+                    content="800 req/s",
+                    owner=None,
+                    deadline=None,
+                    topic_tags=["PostgreSQL"],
+                    utterance_codes=["U002"],
+                    quote="wykryliśmy wzrost opóźnień bazy PostgreSQL przy 800 req/s.",
+                    base_global_importance=0.65,
+                ),
+                RawExtractedFact(
+                    fact_type="metric",
+                    content="180 tys. PLN rocznie",
+                    owner=None,
+                    deadline=None,
+                    topic_tags=["FinPay"],
+                    utterance_codes=["U005"],
+                    quote=(
+                        "Jeśli dowieziemy BLIK 15 października, podpiszą aneks na "
+                        "180 tys. PLN rocznie."
+                    ),
+                    base_global_importance=0.70,
+                ),
+            ]
+        ),
+    )
+
+    facts = await extract_chunk_facts(chunk, glossary=[], llm=llm, model="qwen3:4b")
+    assert len(facts) == 4
+
+    finpay_act = next(f for f in facts if f.utterance_codes == ["U009"])
+    assert finpay_act.owner == "Kasia (Sales)"
+    assert finpay_act.deadline == "do jutra do 12:00"
+
+    sre_act = next(f for f in facts if f.utterance_codes == ["U008"])
+    assert sre_act.owner == "Piotr (EM)"
+    assert sre_act.deadline == "do poniedziałku"
+
+    metric_fact = next(f for f in facts if f.utterance_codes == ["U002"])
+    assert "PostgreSQL" in metric_fact.content
+    assert "800 req/s" in metric_fact.content
+
+    currency_fact = next(f for f in facts if f.utterance_codes == ["U005"])
+    assert "aneks" in currency_fact.content
+    assert "180 tys. PLN rocznie" in currency_fact.content
 
 
 # ---------------------------------------------------------------------------
