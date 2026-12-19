@@ -12,7 +12,7 @@ export interface HalftoneDrawOptions {
 }
 
 const BLUR_OVERSCAN_PX = 10;
-const WARP_X_EXP = 1.26;
+const WARP_X_EXP = 1.28;
 const WARP_Y_EXP = 1.22;
 
 interface AxisSample {
@@ -36,9 +36,9 @@ export function drawHalftonePattern(
 ): void {
   if (width <= 0 || height <= 0) return;
 
-  const spacing = options.spacing ?? 6.2;
-  const minRadius = options.minRadius ?? 0.35;
-  const maxRadius = options.maxRadius ?? 1.9;
+  const spacing = options.spacing ?? 5.0;
+  const minRadius = options.minRadius ?? 0.3;
+  const maxRadius = options.maxRadius ?? 1.65;
   const dotAlpha = options.dotAlpha ?? 0.68;
   const overscan = options.overscan ?? 0;
 
@@ -56,7 +56,7 @@ export function drawHalftonePattern(
   const numCols = Math.max(1, Math.ceil(width / spacing));
   const numRows = Math.max(1, Math.ceil(height / spacing));
 
-  // Warped horizontal samples: u in (0, 1) -> nx = u^1.26 (tighter near left edge)
+  // Warped horizontal samples: u in (0, 1) -> nx = u^1.28 (tighter near left edge)
   const baseCols: AxisSample[] = new Array(numCols);
   for (let col = 0; col < numCols; col++) {
     const u = (col + 0.5) / numCols;
@@ -160,7 +160,7 @@ export function drawHalftonePattern(
     const cy = row.pos;
     const ny = row.norm; // 0 = top, 1 = bottom
     const dy = row.step;
-    const waveY = Math.sin(ny * Math.PI * 1.15 - 0.35) * 0.085;
+    const waveY = Math.sin(ny * Math.PI * 1.15 - 0.35) * 0.065;
 
     for (let cIdx = 0; cIdx < cols.length; cIdx++) {
       const col = cols[cIdx];
@@ -168,12 +168,13 @@ export function drawHalftonePattern(
       const nx = col.norm; // 0 = left, 1 = right
       const dx = col.step;
 
-      // Diagonal density field strongest at bottom-left, tapering cleanly to top-right
-      const diag = (1 - nx) * 0.68 + ny * 0.56;
-      const waveX = Math.cos(nx * Math.PI * 0.9 + 0.4) * 0.06;
-      const leftEdgeBoost = Math.pow(Math.max(0, 1 - nx * 2.5), 1.8) * 0.14;
+      // Left/bottom-left anchored density field with steep horizontal falloff past the sidebar
+      const horizFalloff = Math.max(0, 1 - nx * 1.85);
+      const vertFalloff = Math.max(0, 1 - nx * 1.45);
+      const leftEdgeBoost = Math.pow(Math.max(0, 1 - nx * 2.8), 1.8) * 0.08;
+      const field = horizFalloff * 0.66 + ny * vertFalloff * 0.44 + waveY + leftEdgeBoost;
 
-      const raw = (diag + waveY + waveX + leftEdgeBoost - 0.34) / 0.88;
+      const raw = (field - 0.085) / 1.12;
       if (raw <= 0.025) continue;
 
       const t = raw >= 1 ? 1 : raw;
@@ -203,7 +204,7 @@ interface HalftoneBackdropProps {
  * - Layer 1 (z-0, full viewport): gently softened (blur 0.6px) fine halftone dots behind the
  *   sidebar, paired with the light `--sidebar-scrim` veil on `.sidebar-surface`.
  * - Layer 2 (z-[1], clipped to x >= sidebarWidthPx): pixel-synced overscanned copy of the exact
- *   same halftone field with a crisp dot-preserving blur (blur 1.4px, saturate 0.78) and light
+ *   same halftone field with a crisp dot-preserving blur (blur 2.1px, saturate 0.76) and light
  *   `--canvas-veil` wash — preserving softly visible distinct dots with exact spatial continuity
  *   across the `--sidebar-divider` seam.
  */
@@ -243,9 +244,9 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
           BLUR_OVERSCAN_PX * dpr,
         );
         drawHalftonePattern(sidebarCtx, width, height, palette, {
-          spacing: 6.2,
-          minRadius: 0.35,
-          maxRadius: 1.9,
+          spacing: 5.0,
+          minRadius: 0.3,
+          maxRadius: 1.65,
           dotAlpha: 0.68,
           overscan: BLUR_OVERSCAN_PX,
         });
@@ -315,7 +316,7 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
             left: `-${sidebarWidthPx + BLUR_OVERSCAN_PX}px`,
             width: `calc(100vw + ${BLUR_OVERSCAN_PX * 2}px)`,
             height: `calc(100vh + ${BLUR_OVERSCAN_PX * 2}px)`,
-            filter: 'blur(1.4px) saturate(0.78)',
+            filter: 'blur(2.1px) saturate(0.76)',
             willChange: 'transform',
           }}
         />

@@ -312,9 +312,9 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
     const height = 84;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const drawOpts = {
-      spacing: 3.1,
-      minRadius: 0.2,
-      maxRadius: 0.95,
+      spacing: 2.6,
+      minRadius: 0.18,
+      maxRadius: 0.85,
       dotAlpha: 0.68,
     };
 
@@ -419,7 +419,7 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
               style={{
                 left: '-47%',
                 width: '147%',
-                filter: 'blur(0.9px) saturate(0.78)',
+                filter: 'blur(1.2px) saturate(0.76)',
               }}
             />
             <div
