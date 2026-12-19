@@ -72,6 +72,8 @@ class LLMClient(Protocol):
         *,
         temperature: float = 0.1,
         num_ctx: int | None = None,
+        num_gpu: int | None = None,
+        num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
     ) -> T:
@@ -84,6 +86,8 @@ class LLMClient(Protocol):
         *,
         temperature: float = 0.2,
         num_ctx: int | None = None,
+        num_gpu: int | None = None,
+        num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
     ) -> str:

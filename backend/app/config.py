@@ -24,6 +24,7 @@ class ModelProfileSpec:
     description: str
     vram_hint: str
     disable_thinking_for_json: bool = True
+    num_gpu: int | None = None
 
 
 MODEL_PROFILES: dict[str, ModelProfileSpec] = {
@@ -35,6 +36,7 @@ MODEL_PROFILES: dict[str, ModelProfileSpec] = {
         description="Domyślny szybki model zoptymalizowany pod 4 GB VRAM (GTX 1650).",
         vram_hint="~2.5–3.0 GB VRAM",
         disable_thinking_for_json=True,
+        num_gpu=99,
     ),
     "polish_7b": ModelProfileSpec(
         id="polish_7b",
@@ -44,6 +46,7 @@ MODEL_PROFILES: dict[str, ModelProfileSpec] = {
         description="Oficjalny polski model Bielik Minitron 7B (Q4_K_M) dla spotkań PL/Ponglish.",
         vram_hint="~4.5 GB VRAM (lub hybrydowo GPU+RAM)",
         disable_thinking_for_json=False,
+        num_gpu=None,
     ),
     "quality_8b": ModelProfileSpec(
         id="quality_8b",
@@ -53,6 +56,7 @@ MODEL_PROFILES: dict[str, ModelProfileSpec] = {
         description="Wyższa jakość syntezy i benchmarków na mocniejszym GPU / większym kontekście.",
         vram_hint="~5.2 GB VRAM",
         disable_thinking_for_json=True,
+        num_gpu=None,
     ),
 }
 
@@ -113,6 +117,10 @@ class Settings(BaseSettings):
     ollama_stream_read_timeout_sec: float = 120.0
     ollama_num_predict: int = 2048
     ollama_embed_timeout_sec: float = 120.0
+    ollama_embed_num_gpu: int | None = 0
+    ollama_chat_keep_alive: str = "15m"
+    ollama_embed_keep_alive: str = "10m"
+    use_llm_reduce_merge: bool = False
 
     # Local storage
     data_dir: Path | None = None
@@ -127,7 +135,7 @@ class Settings(BaseSettings):
     # Chunking defaults (tuned for 4 GB VRAM num_ctx=4096-6144)
     chunk_target_tokens: int = 1800
     chunk_max_tokens: int = 2200
-    chunk_overlap_utterances: int = 2
+    chunk_overlap_utterances: int = 1
 
     # Role Deep Scan defaults
     deep_scan_top_k: int = 4
@@ -225,6 +233,25 @@ class Settings(BaseSettings):
             else "qwen3" in model_name.lower()
         )
         return model_name, profile.num_ctx, disable_thinking
+
+    def resolve_model_num_gpu(
+        self,
+        profile_id: str | None = None,
+        model_name_override: str | None = None,
+    ) -> int | None:
+        """Return the safe ``num_gpu`` GPU-layer offload count for the resolved model.
+
+        Returns ``99`` for ``fast_4gb`` (unlocking 37/37 GPU layers on 4 GB VRAM GPUs)
+        unless overridden to a different/larger model.
+        """
+        profile = self.get_model_profile(profile_id)
+        override = model_name_override.strip() if model_name_override else ""
+        if not override or override.lower() == profile.model_name.lower():
+            return profile.num_gpu
+        for spec in MODEL_PROFILES.values():
+            if spec.model_name.lower() == override.lower():
+                return spec.num_gpu
+        return None
 
 
 @lru_cache(maxsize=1)

@@ -112,6 +112,8 @@ class CountingLLMClient:
         num_ctx: int | None = None,
         model: str | None = None,
         think: bool | None = None,
+        num_gpu: int | None = None,
+        num_predict: int | None = None,
     ) -> T:
         self.chat_calls += 1
         return await self._inner.chat_json(
@@ -121,6 +123,8 @@ class CountingLLMClient:
             num_ctx=num_ctx,
             model=model,
             think=think,
+            num_gpu=num_gpu,
+            num_predict=num_predict,
         )
 
     async def chat_text(
@@ -131,6 +135,8 @@ class CountingLLMClient:
         num_ctx: int | None = None,
         model: str | None = None,
         think: bool | None = None,
+        num_gpu: int | None = None,
+        num_predict: int | None = None,
     ) -> str:
         self.chat_calls += 1
         return await self._inner.chat_text(
@@ -139,6 +145,8 @@ class CountingLLMClient:
             num_ctx=num_ctx,
             model=model,
             think=think,
+            num_gpu=num_gpu,
+            num_predict=num_predict,
         )
 
     async def embed_batch(
@@ -426,12 +434,17 @@ def build_llm_client(settings: Settings, *, mock: bool = False) -> LLMClient:
     """Create either ``MockLLMClient`` or a local loopback ``OllamaClient`` from *settings*."""
     if mock:
         return MockLLMClient()
+    default_profile = settings.get_model_profile()
     return OllamaClient(
         base_url=settings.ollama_base_url,
-        default_model=settings.get_model_profile().model_name,
+        default_model=default_profile.model_name,
         default_embedding_model=settings.embedding_model,
-        default_num_ctx=settings.get_model_profile().num_ctx,
+        default_num_ctx=default_profile.num_ctx,
         default_num_predict=settings.ollama_num_predict,
+        default_num_gpu=default_profile.num_gpu,
+        embed_num_gpu=settings.ollama_embed_num_gpu,
+        chat_keep_alive=settings.ollama_chat_keep_alive,
+        embed_keep_alive=settings.ollama_embed_keep_alive,
         timeout_sec=settings.ollama_timeout_sec,
         stream_read_timeout_sec=settings.ollama_stream_read_timeout_sec,
         embed_timeout_sec=settings.ollama_embed_timeout_sec,

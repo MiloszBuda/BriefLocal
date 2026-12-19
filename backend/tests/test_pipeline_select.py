@@ -26,6 +26,7 @@ from backend.app.models.schemas import (
 from backend.app.pipeline.extractor import ChunkExtractionResponse, RawExtractedFact
 from backend.app.pipeline.orchestrator import PipelineOrchestrator
 from backend.app.pipeline.scorer import (
+    _ROLE_SCORE_BATCH_SIZE,
     ScoredFact,
     _BatchRoleScoreResult,
     _FactRoleScoreItem,
@@ -34,6 +35,8 @@ from backend.app.pipeline.scorer import (
 )
 from backend.app.pipeline.selector import SelectedFact, select_facts_with_quotas
 from backend.app.pipeline.synthesizer import (
+    _derive_action_task,
+    _FastExecutiveSummary,
     _is_prompt_echo_or_placeholder,
     _reconcile_minutes_document,
     _SynthesizedActionItem,
@@ -45,6 +48,7 @@ from backend.app.pipeline.synthesizer import (
 from backend.app.pipeline.verifier import (
     _BatchVerificationResult,
     _BulletJudgment,
+    _content_overlap_score,
     ground_and_verify_deterministic,
     verify_minutes_document,
 )
@@ -279,14 +283,14 @@ async def test_score_facts_hybrid_embeddings_lexical_and_llm_blending() -> None:
     assert lex_by_id["f-pm"].role_relevance > lex_by_id["f-dev"].role_relevance
     assert lex_by_id["f-pm"].role_relevance >= 0.6
 
-    # 3) Embeddings ON + LLM scoring ON with deterministic handler
+    # 3) Embeddings ON + LLM scoring ON with deterministic handler (1-based ordinal idx)
     llm_hybrid = MockLLMClient()
     llm_hybrid.register_handler(
         _BatchRoleScoreResult,
         lambda _msgs: _BatchRoleScoreResult(
             scores=[
-                _FactRoleScoreItem(fact_id="f-pm", role_relevance=0.95),
-                _FactRoleScoreItem(fact_id="f-dev", role_relevance=0.10),
+                _FactRoleScoreItem(idx=1, role_relevance=0.95),
+                _FactRoleScoreItem(idx=2, role_relevance=0.10),
             ]
         ),
     )
@@ -302,6 +306,167 @@ async def test_score_facts_hybrid_embeddings_lexical_and_llm_blending() -> None:
     assert hyb_by_id["f-pm"].llm_role == pytest.approx(0.95)
     expected_pm = 0.5 * hyb_by_id["f-pm"].embedding_role + 0.5 * 0.95
     assert hyb_by_id["f-pm"].role_relevance == pytest.approx(expected_pm, abs=1e-3)
+
+
+async def test_score_facts_bge_m3_anisotropy_calibration() -> None:
+    """Calibrated bge-m3 scoring separates focus vs unrelated vs deprioritized without LLM."""
+    import math
+
+    settings = Settings(deprioritize_lambda=0.35, role_threshold=0.55)
+    role = RoleProfile(
+        id="preset-em",
+        name="Engineering Manager",
+        focus_topics=["architektura"],
+        deprioritize=["marketing"],
+        always_include=["decision", "action_item", "risk"],
+        detail_level="medium",
+        max_bullets=10,
+    )
+
+    # Construct 3D unit vectors with controlled exact cosines mimicking bge-m3 anisotropy
+    # (unrelated Polish pairs sit at ~0.44-0.46 cosine instead of ~0.0).
+    def _vec_with_cosines(c_focus: float, c_deprio: float) -> list[float]:
+        # focus = [1, 0, 0], deprio = [0.44, sqrt(1 - 0.44^2), 0]
+        d0 = 0.44
+        d1 = math.sqrt(1.0 - d0 * d0)
+        x = c_focus
+        y = (c_deprio - x * d0) / d1
+        z_sq = max(0.0, 1.0 - x * x - y * y)
+        return [x, y, math.sqrt(z_sq)]
+
+    focus_vec = [1.0, 0.0, 0.0]
+    deprio_vec = [0.44, math.sqrt(1.0 - 0.44 * 0.44), 0.0]
+
+    class _ControlledEmbedClient(MockLLMClient):
+        async def embed_batch(
+            self,
+            texts: list[str],
+            *,
+            model: str | None = None,
+        ) -> list[list[float]]:
+            self.embed_calls += 1
+            out: list[list[float]] = []
+            for text in texts:
+                if "architektura" in text.lower():
+                    out.append(focus_vec)
+                elif "marketing" in text.lower():
+                    out.append(deprio_vec)
+                else:
+                    out.append(_vec_with_cosines(0.44, 0.44))
+            return out
+
+    facts = [
+        ExtractedFact(
+            id="f-focus-top",
+            fact_type="discussion_point",
+            content="Nowa architektura mikroserwisów zmniejszy opóźnienia.",
+            utterance_codes=["U001"],
+            base_global_importance=0.55,
+        ),
+        ExtractedFact(
+            id="f-focus-em",
+            fact_type="discussion_point",
+            content="Wdrożenie PgBouncer i repliki bazy przed weekendem.",
+            utterance_codes=["U002"],
+            base_global_importance=0.50,
+        ),
+        ExtractedFact(
+            id="f-unrelated",
+            fact_type="discussion_point",
+            content="Omówiono harmonogram urlopów administracji biura.",
+            utterance_codes=["U003"],
+            base_global_importance=0.45,
+        ),
+        ExtractedFact(
+            id="f-deprio",
+            fact_type="discussion_point",
+            content="Kampania w mediach społecznościowych dla nowego produktu.",
+            utterance_codes=["U004"],
+            base_global_importance=0.45,
+        ),
+    ]
+    # Live PayFlow bge-m3 EM range: top EM facts sit at ~0.43-0.46, low unrelated at ~0.35.
+    fact_embeddings = {
+        "f-focus-top": _vec_with_cosines(0.46, 0.42),
+        "f-focus-em": _vec_with_cosines(0.44, 0.42),
+        "f-unrelated": _vec_with_cosines(0.35, 0.40),
+        "f-deprio": _vec_with_cosines(0.40, 0.68),
+    }
+
+    llm = _ControlledEmbedClient()
+    scored = await score_facts(
+        facts,
+        role,
+        settings,
+        llm,
+        fact_embeddings=fact_embeddings,
+        enable_embeddings=True,
+        enable_llm_scoring=False,
+    )
+    by_id = {sf.fact.id: sf for sf in scored}
+
+    # Both EM-relevant facts cross role_threshold=0.55 even at realistic 0.44-0.46 cosine!
+    assert by_id["f-focus-top"].role_relevance >= 0.70
+    assert by_id["f-focus-em"].role_relevance >= 0.55
+    # Low-cosine unrelated fact (<0.38) stays well below role_threshold=0.55
+    assert by_id["f-unrelated"].role_relevance <= 0.25
+    # Deprioritized fact is strongly suppressed by excess deprioritize penalty
+    assert by_id["f-deprio"].role_relevance <= 0.15
+    assert (
+        by_id["f-focus-top"].role_relevance
+        > by_id["f-focus-em"].role_relevance
+        > by_id["f-unrelated"].role_relevance
+        > by_id["f-deprio"].role_relevance
+    )
+
+    # Confirm selector surfaces top EM facts into for_you without needing LLM scoring
+    selected = select_facts_with_quotas(scored, role, role_threshold=settings.role_threshold)
+    for_you_ids = {sf.fact.id for sf in selected if sf.in_for_you}
+    assert "f-focus-top" in for_you_ids
+    assert "f-focus-em" in for_you_ids
+    assert "f-unrelated" not in for_you_ids
+    assert "f-deprio" not in for_you_ids
+
+
+async def test_score_facts_llm_ordinal_idx_single_batch_and_num_gpu() -> None:
+    assert _ROLE_SCORE_BATCH_SIZE == 40
+    settings = Settings(w_emb=0.0, w_llm_role=1.0)
+    role = _pm_role()
+    facts = [
+        ExtractedFact(
+            id=f"fact-c0-{i:02d}-a1b2c3d4",
+            fact_type="discussion_point",
+            content=f"Punkt dyskusji numer {i}.",
+            utterance_codes=["U001"],
+        )
+        for i in range(1, 36)  # 35 facts -> single LLM call at batch size 40
+    ]
+
+    llm = MockLLMClient()
+    llm.register_handler(
+        _BatchRoleScoreResult,
+        lambda _msgs: _BatchRoleScoreResult(
+            scores=[
+                _FactRoleScoreItem(idx=1, role_relevance=1.25),  # out-of-range -> clamped to 1.0
+                _FactRoleScoreItem(idx=35, role_relevance=0.20),
+            ]
+        ),
+    )
+
+    scored = await score_facts(
+        facts,
+        role,
+        settings,
+        llm,
+        enable_embeddings=False,
+        enable_llm_scoring=True,
+        num_gpu=99,
+    )
+    assert llm.chat_json_calls == 1
+    assert llm.call_log[0]["num_gpu"] == 99
+    by_id = {sf.fact.id: sf for sf in scored}
+    assert by_id[facts[0].id].llm_role == pytest.approx(1.0)
+    assert by_id[facts[-1].id].llm_role == pytest.approx(0.20)
 
 
 # ---------------------------------------------------------------------------
@@ -495,28 +660,22 @@ async def test_synthesize_minutes_preserves_provenance_and_deep_scan_flag() -> N
             executive_summary="Ustalono start migracji API na 15.05 oraz plan działań dla dev.",
             for_you=[
                 _SynthesizedBullet(
-                    fact_ids=["f2"],
+                    fact_ids=["F2"],
                     text="Dług techniczny w module CI/CD wymaga refaktoringu.",
-                    fact_type="discussion_point",
-                    utterance_codes=["U004"],
                 )
             ],
             decisions=[
                 _SynthesizedBullet(
-                    fact_ids=["f1"],
+                    fact_ids=["F1"],
                     text="Migracja API do mikroserwisów rusza 15.05.",
-                    fact_type="decision",
-                    utterance_codes=["U001"],
                 )
             ],
             action_items=[
                 _SynthesizedActionItem(
-                    fact_ids=["f3"],
+                    fact_ids=["F3"],
                     text="Marek przygotuje specyfikację API na staging do piątku.",
                     owner="Marek",
-                    task="Przygotować specyfikację API na staging",
                     deadline="piątek",
-                    utterance_codes=["U002"],
                 )
             ],
         ),
@@ -530,8 +689,10 @@ async def test_synthesize_minutes_preserves_provenance_and_deep_scan_flag() -> N
         detected_language="mixed",
         glossary=[GlossaryTerm(id="g1", term="API", expansion="Application Programming Interface")],
         llm=llm,
+        fast_synthesis=False,
     )
 
+    assert llm.chat_json_calls == 1
     assert doc.output_language == "pl"
     assert doc.meeting_title == "Arch Review"
     assert doc.role_name == role.name
@@ -546,6 +707,155 @@ async def test_synthesize_minutes_preserves_provenance_and_deep_scan_flag() -> N
     assert doc.decisions[0].inclusion_reason == "both"
     assert doc.action_items[0].owner == "Marek"
     assert doc.action_items[0].deadline == "piątek"
+    assert doc.action_items[0].utterance_codes == ["U002"]
+
+
+async def test_fast_synthesis_materializes_sections_and_auto_translates_cross_lang() -> None:
+    role = _dev_role()
+    selected = [
+        SelectedFact(
+            fact=ExtractedFact(
+                id="f-dec-1",
+                fact_type="decision",
+                content="Migracja API do mikroserwisów rusza 15.05.",
+                utterance_codes=["U001"],
+            ),
+            global_importance=0.92,
+            role_relevance=0.88,
+            inclusion_reason="both",
+            in_for_you=True,
+            section_hint="decisions",
+        ),
+        SelectedFact(
+            fact=ExtractedFact(
+                id="f-act-1",
+                fact_type="action_item",
+                content=(
+                    "Kasia (Sales) wyśle do FinPay zaktualizowany harmonogram rolloutu "
+                    "do jutra do 12:00."
+                ),
+                owner="Kasia (Sales)",
+                deadline="do jutra do 12:00",
+                utterance_codes=["U002"],
+            ),
+            global_importance=0.86,
+            role_relevance=0.60,
+            inclusion_reason="global_quota",
+            in_for_you=False,
+            section_hint="action_items",
+        ),
+        SelectedFact(
+            fact=ExtractedFact(
+                id="f-metric-1",
+                fact_type="metric",
+                content="Opóźnienia PostgreSQL wzrosły przy 800 req/s.",
+                utterance_codes=["U003"],
+            ),
+            global_importance=0.65,
+            role_relevance=0.40,
+            inclusion_reason="global_quota",
+            in_for_you=False,
+            section_hint="other_topics",
+        ),
+    ]
+
+    # 1) Same-language Fast Synthesis: 1 tiny _FastExecutiveSummary chat_json call (num_predict=260)
+    llm_fast = MockLLMClient()
+    llm_fast.register_handler(
+        _FastExecutiveSummary,
+        lambda _msgs: _FastExecutiveSummary(
+            executive_summary=(
+                "Podczas spotkania Arch Sync zatwierdzono start migracji API na 15.05 oraz "
+                "przypisano Kasi wysłanie harmonogramu do FinPay."
+            )
+        ),
+    )
+    doc_fast = await synthesize_minutes(
+        selected,
+        meeting_title="Arch Sync",
+        role=role,
+        output_language="auto",
+        detected_language="mixed",
+        glossary=[],
+        llm=llm_fast,
+        num_gpu=99,
+        fast_synthesis=True,
+    )
+    assert llm_fast.chat_json_calls == 1
+    assert llm_fast.chat_text_calls == 0
+    assert llm_fast.call_log[0]["schema"] == "_FastExecutiveSummary"
+    assert llm_fast.call_log[0]["num_predict"] == 260
+    assert llm_fast.call_log[0]["num_gpu"] == 99
+    assert doc_fast.output_language == "pl"
+    assert "Arch Sync" in doc_fast.executive_summary
+    assert [b.text for b in doc_fast.decisions] == ["Migracja API do mikroserwisów rusza 15.05."]
+    assert [b.text for b in doc_fast.for_you] == ["Migracja API do mikroserwisów rusza 15.05."]
+    assert len(doc_fast.action_items) == 1
+    assert doc_fast.action_items[0].owner == "Kasia (Sales)"
+    assert doc_fast.action_items[0].deadline == "do jutra do 12:00"
+    assert "Kasia (Sales)" not in doc_fast.action_items[0].task
+    assert "do jutra do 12:00" not in doc_fast.action_items[0].task
+    assert "FinPay" in doc_fast.action_items[0].task
+    assert len(doc_fast.other_topics) == 1
+
+    # Helper check for deterministic task cleanup
+    assert _derive_action_task(
+        "Marek: Przygotuje specyfikację API do piątku.", "Marek", "do piątku"
+    ) == "Przygotuje specyfikację API"
+
+    # 2) Leaked English CoT or prompt-echo in _FastExecutiveSummary falls back cleanly
+    llm_cot = MockLLMClient()
+    llm_cot.register_handler(
+        _FastExecutiveSummary,
+        lambda _msgs: _FastExecutiveSummary(
+            executive_summary=(
+                "Okay, let's tackle this. The user wants a concise 2-3 sentence summary in Polish."
+            )
+        ),
+    )
+    doc_echo = await synthesize_minutes(
+        selected,
+        meeting_title="Arch Sync",
+        role=role,
+        output_language="pl",
+        detected_language="pl",
+        glossary=[],
+        llm=llm_cot,
+        fast_synthesis=True,
+    )
+    assert "okay, let's" not in doc_echo.executive_summary.lower()
+    assert "the user wants" not in doc_echo.executive_summary.lower()
+    assert "Migracja API" in doc_echo.executive_summary
+
+    # 3) Cross-language translation (PL/mixed -> EN) auto-disables Fast Synthesis -> chat_json
+    llm_xlang = MockLLMClient()
+    llm_xlang.register_handler(
+        _SynthesizedMinutesPayload,
+        lambda _msgs: _SynthesizedMinutesPayload(
+            executive_summary="API microservices migration starts on May 15.",
+            decisions=[
+                _SynthesizedBullet(
+                    fact_ids=["F1"],
+                    text="API microservices migration starts on May 15.",
+                )
+            ],
+        ),
+    )
+    doc_en = await synthesize_minutes(
+        selected,
+        meeting_title="Arch Sync",
+        role=role,
+        output_language="en",
+        detected_language="pl",
+        glossary=[],
+        llm=llm_xlang,
+        fast_synthesis=True,
+    )
+    assert llm_xlang.chat_json_calls == 1
+    assert llm_xlang.chat_text_calls == 0
+    assert doc_en.output_language == "en"
+    assert doc_en.decisions[0].text == "API microservices migration starts on May 15."
+    assert doc_en.decisions[0].utterance_codes == ["U001"]
 
 
 def test_synthesizer_json_schemas_require_all_properties() -> None:
@@ -564,13 +874,9 @@ def test_synthesizer_json_schemas_require_all_properties() -> None:
         "other_topics",
     }.issubset(set(payload_schema["required"]))
     bullet_def = payload_schema["$defs"]["_SynthesizedBullet"]
-    assert {"fact_ids", "text", "fact_type", "topic_tags", "utterance_codes"}.issubset(
-        set(bullet_def["required"])
-    )
+    assert set(bullet_def["required"]) == {"fact_ids", "text"}
     action_def = payload_schema["$defs"]["_SynthesizedActionItem"]
-    assert {"fact_ids", "utterance_codes", "owner", "task", "deadline"}.issubset(
-        set(action_def["required"])
-    )
+    assert set(action_def["required"]) == {"fact_ids", "text", "owner", "deadline"}
 
 
 def test_reconcile_rejects_prompt_echo_unmatched_and_backfills_action_fields() -> None:
@@ -648,24 +954,20 @@ def test_reconcile_rejects_prompt_echo_unmatched_and_backfills_action_fields() -
             _SynthesizedBullet(
                 fact_ids=[],
                 text="top highlights marked `for_you=true` tailored to the target role",
-                utterance_codes=[],
             ),
             _SynthesizedBullet(
                 fact_ids=[],
                 text="Wymyślony punkt bez dopasowanego faktu i bez kodów wypowiedzi.",
-                utterance_codes=[],
             ),
         ],
         decisions=[
             _SynthesizedBullet(
                 fact_ids=[],
                 text="all decision facts",
-                utterance_codes=[],
             ),
             _SynthesizedBullet(
                 fact_ids=["f-dec"],
                 text="all decision facts",  # Even with valid fact_id, prompt echo MUST be dropped!
-                utterance_codes=["U006"],
             ),
         ],
         action_items=[
@@ -676,23 +978,19 @@ def test_reconcile_rejects_prompt_echo_unmatched_and_backfills_action_fields() -
                     "(leave null if not stated in the fact)"
                 ),
                 owner=None,
-                task="",
                 deadline=None,
-                utterance_codes=[],
             ),
         ],
         risks_and_questions=[
             _SynthesizedBullet(
                 fact_ids=[],
                 text="all risk and open_question facts",
-                utterance_codes=[],
             ),
         ],
         other_topics=[
             _SynthesizedBullet(
                 fact_ids=[],
                 text="remaining discussion_point / metric facts not already placed in `for_you`",
-                utterance_codes=[],
             ),
         ],
     )
@@ -799,6 +1097,7 @@ async def test_synthesize_minutes_recovers_gracefully_on_validation_error() -> N
         detected_language="pl",
         glossary=[],
         llm=llm,
+        fast_synthesis=False,
     )
     assert "PgBouncer" in doc.executive_summary
     assert len(doc.for_you) == 1
@@ -867,17 +1166,19 @@ async def test_verifier_stage1_stage2_and_strict_mode() -> None:
     assert s1_metrics["unsupported_count"] == 1
 
     # Stage 2 LLM faithfulness verifier downgrading b-bad-num to unsupported
+    # With selective_llm_verification=True (default), b-ok (supported + high overlap) is skipped,
+    # so batch candidate #1 is b-bad-num (partial) and #2 is a-bad-owner (partial).
     llm = MockLLMClient()
     llm.register_handler(
         _BatchVerificationResult,
         lambda _msgs: _BatchVerificationResult(
             judgments=[
-                _BulletJudgment(bullet_id="b-ok", status="supported", note="Matches U001."),
                 _BulletJudgment(
-                    bullet_id="b-bad-num",
+                    idx=1,
                     status="unsupported",
                     note="Cost 999999 PLN is fabricated.",
                 ),
+                _BulletJudgment(idx=2, status="partial", note="Owner mismatch."),
             ]
         ),
     )
@@ -888,10 +1189,13 @@ async def test_verifier_stage1_stage2_and_strict_mode() -> None:
         draft, utts, non_strict_cfg, llm
     )
     flagged_dec = {b.id: b for b in flagged_doc.decisions}
+    assert flagged_dec["b-ok"].verification_status == "supported"
     assert flagged_dec["b-bad-num"].verification_status == "unsupported"
     assert flagged_dec["b-no-cite"].verification_status == "unsupported"
     assert flagged_metrics["dropped_unsupported_count"] == 0
     assert flagged_metrics["unsupported_count"] == 2
+    assert flagged_metrics["stage2_skipped_count"] == 1
+    assert flagged_metrics["stage2_verified_count"] == 2
 
     # Strict mode: drops both unsupported bullets and reports dropped_unsupported_count == 2
     strict_cfg = PipelineConfig(enable_llm_verification=True, strict_verification=True)
@@ -899,6 +1203,120 @@ async def test_verifier_stage1_stage2_and_strict_mode() -> None:
     assert [b.id for b in strict_doc.decisions] == ["b-ok"]
     assert strict_metrics["dropped_unsupported_count"] == 2
     assert strict_metrics["unsupported_count"] == 0
+
+
+async def test_verifier_selective_deduped_stage2_and_overlap() -> None:
+    utts = _sample_utterances()
+    assert _content_overlap_score("Migracja API rusza 15.05.", [utts[0]]) >= 0.80
+    assert (
+        _content_overlap_score("Podpisano kontrakt chmurowy z Amazon na dwa lata.", [utts[0]])
+        < 0.40
+    )
+
+    # Identical verbatim high-overlap bullet duplicated in for_you & decisions -> skipped!
+    # Identical low-overlap bullet duplicated in for_you & risks -> verified ONCE, copied to BOTH!
+    # LLM-rewritten bullet (not in source_fact_texts) -> verified even with high overlap!
+    verbatim_text = "Migracja API rusza 15.05."
+    low_overlap_text = "Podpisano kontrakt chmurowy z zewnętrznym dostawcą."
+    rewritten_text = "Zespół zdecydował o rozpoczęciu migracji API w dniu 15.05."
+
+    draft = MinutesDocument(
+        meeting_title="Dedup Verify Sync",
+        role_name="Engineering Manager",
+        output_language="pl",
+        executive_summary="Podsumowanie.",
+        for_you=[
+            BulletItem(
+                id="b-fy-01",
+                text=verbatim_text,
+                fact_type="decision",
+                utterance_codes=["U001"],
+            ),
+            BulletItem(
+                id="b-fy-02",
+                text=low_overlap_text,
+                fact_type="risk",
+                utterance_codes=["U003"],
+            ),
+        ],
+        decisions=[
+            BulletItem(
+                id="b-dec-01",
+                text=verbatim_text,
+                fact_type="decision",
+                utterance_codes=["U001"],
+            ),
+            BulletItem(
+                id="b-dec-02",
+                text=rewritten_text,
+                fact_type="decision",
+                utterance_codes=["U001"],
+            ),
+        ],
+        risks_and_questions=[
+            BulletItem(
+                id="b-rq-01",
+                text=low_overlap_text,
+                fact_type="risk",
+                utterance_codes=["U003"],
+            ),
+        ],
+    )
+
+    captured_prompts: list[str] = []
+
+    def _judge(msgs: list[dict[str, str]]) -> _BatchVerificationResult:
+        captured_prompts.append(msgs[1]["content"])
+        return _BatchVerificationResult(
+            judgments=[
+                _BulletJudgment(
+                    idx=1,
+                    status="unsupported",
+                    note="Brak wzmianki o kontrakcie chmurowym.",
+                ),
+                _BulletJudgment(idx=2, status="supported", note=""),
+            ]
+        )
+
+    llm = MockLLMClient()
+    llm.register_handler(_BatchVerificationResult, _judge)
+
+    cfg = PipelineConfig(
+        enable_llm_verification=True,
+        selective_llm_verification=True,
+        strict_verification=False,
+    )
+    verified_doc, metrics = await verify_minutes_document(
+        draft,
+        utts,
+        cfg,
+        llm,
+        num_gpu=99,
+        source_fact_texts={verbatim_text.lower(), low_overlap_text.lower()},
+    )
+
+    assert llm.chat_json_calls == 1
+    assert llm.call_log[0]["num_gpu"] == 99
+    # Only 2 unique candidates sent (#1 low-overlap deduped once, #2 rewritten), 1 skipped!
+    assert metrics["stage2_verified_count"] == 2
+    assert metrics["stage2_skipped_count"] == 1
+    assert captured_prompts[0].count("Podpisano kontrakt chmurowy") == 1
+    assert "Migracja API rusza 15.05." not in captured_prompts[0]
+    assert "Bullet #1" in captured_prompts[0]
+    assert "Bullet #2" in captured_prompts[0]
+
+    # Duplicate low-overlap bullet received the exact same Stage 2 verdict in BOTH sections!
+    assert verified_doc.for_you[1].verification_status == "unsupported"
+    assert verified_doc.risks_and_questions[0].verification_status == "unsupported"
+    assert (
+        verified_doc.for_you[1].verification_note
+        == verified_doc.risks_and_questions[0].verification_note
+    )
+    # Verbatim high-overlap bullets stayed supported without Stage 2 call
+    assert verified_doc.for_you[0].verification_status == "supported"
+    assert verified_doc.decisions[0].verification_status == "supported"
+    # Rewritten bullet verified as supported
+    assert verified_doc.decisions[1].verification_status == "supported"
 
 
 async def test_verifier_stage2_prompt_includes_open_question_rule() -> None:
@@ -930,15 +1348,19 @@ async def test_verifier_stage2_prompt_includes_open_question_rule() -> None:
         captured_messages.append(msgs)
         return _BatchVerificationResult(
             judgments=[
-                _BulletJudgment(bullet_id="q-1", status="supported", note=""),
-                _BulletJudgment(bullet_id="r-1", status="supported", note=""),
+                _BulletJudgment(idx=1, status="supported", note=""),
+                _BulletJudgment(idx=2, status="supported", note=""),
             ]
         )
 
     llm = MockLLMClient()
     llm.register_handler(_BatchVerificationResult, _capture_and_judge)
 
-    cfg = PipelineConfig(enable_llm_verification=True, strict_verification=False)
+    cfg = PipelineConfig(
+        enable_llm_verification=True,
+        selective_llm_verification=False,
+        strict_verification=False,
+    )
     verified_doc, metrics = await verify_minutes_document(draft, utts, cfg, llm)
 
     assert len(captured_messages) == 1
@@ -977,9 +1399,7 @@ def _register_deterministic_extraction(llm: MockLLMClient) -> None:
                     RawExtractedFact(
                         fact_type="discussion_point",
                         content="Subtelny dług techniczny w pipeline CI/CD opóźnia release.",
-                        topic_tags=["CI/CD", "dług techniczny", "deployment"],
                         utterance_codes=["U004"],
-                        quote="Dług techniczny w module CI/CD spowalnia testy",
                         base_global_importance=0.55,
                     )
                 ]
@@ -989,9 +1409,7 @@ def _register_deterministic_extraction(llm: MockLLMClient) -> None:
                 RawExtractedFact(
                     fact_type="decision",
                     content="Migracja API do mikroserwisów rusza 15.05.",
-                    topic_tags=["API", "architektura"],
                     utterance_codes=["U001"],
-                    quote="migracja API do nowej architektury mikroserwisów rusza 15.05",
                     base_global_importance=0.92,
                 ),
                 RawExtractedFact(
@@ -999,25 +1417,19 @@ def _register_deterministic_extraction(llm: MockLLMClient) -> None:
                     content="Przygotować specyfikację API i plan deploymentu na staging.",
                     owner="Marek",
                     deadline="piątek",
-                    topic_tags=["API", "deployment"],
                     utterance_codes=["U002"],
-                    quote="Przygotuję specyfikację API oraz plan deploymentu",
                     base_global_importance=0.86,
                 ),
                 RawExtractedFact(
                     fact_type="risk",
                     content="Ryzyko przekroczenia budżetu 50000 PLN i terminy wydań w Q3.",
-                    topic_tags=["budżet", "terminy wydań"],
                     utterance_codes=["U003"],
-                    quote="ryzyko przekroczenia budżetu 50000 PLN",
                     base_global_importance=0.82,
                 ),
                 RawExtractedFact(
                     fact_type="decision",
                     content="Priorytetem roadmapy jest feedback klientów i stabilizacja v2.",
-                    topic_tags=["roadmapa", "priorytety", "feedback klientów"],
                     utterance_codes=["U005"],
-                    quote="priorytetem roadmapy jest feedback klientów",
                     base_global_importance=0.88,
                 ),
             ]
@@ -1264,3 +1676,54 @@ def test_compare_runs_detects_role_unique_bullets(tmp_path: Path) -> None:
     assert cmp_res.shared_utterance_codes == ["U001"]
     assert [b.id for b in cmp_res.only_a_bullets] == ["pm-only"]
     assert [b.id for b in cmp_res.only_b_bullets] == ["dev-only"]
+
+
+async def test_orchestrator_skips_chunk_embeddings_when_deep_scan_disabled(tmp_path: Path) -> None:
+    db_path = tmp_path / "skip_chunk_emb.db"
+    settings = Settings(db_path=db_path)
+    db = Database(db_path)
+    db.init_db(seed_presets=True)
+
+    meetings_repo = MeetingRepository(db)
+    meeting = meetings_repo.create_meeting(
+        title="Skip Chunk Embed Sync",
+        parsed=_sample_parsed_transcript(),
+        source_filename="skip.txt",
+    )
+
+    llm = MockLLMClient()
+    _register_deterministic_extraction(llm)
+    orchestrator = PipelineOrchestrator(db=db, llm=llm, settings=settings)
+
+    # Run 1: enable_deep_scan=False -> chunks MUST NOT be embedded!
+    cfg_no_ds = PipelineConfig(
+        model_profile="fast_4gb",
+        enable_deep_scan=False,
+        enable_embeddings=True,
+        enable_llm_scoring=False,
+        enable_llm_verification=False,
+        fast_synthesis=True,
+    )
+    run_1 = await orchestrator.run_meeting_minutes(meeting.id, "preset-pm", cfg_no_ds)
+    assert run_1.metrics["cache_hit"] is False
+    stored_chunks_r1 = meetings_repo.get_chunks(meeting.id)
+    assert len(stored_chunks_r1) >= 1
+    assert all(emb is None for _, emb in stored_chunks_r1)
+
+    # Verify num_gpu=99 for fast_4gb was forwarded to extraction & Fast Synthesis summary
+    chat_entries = [e for e in llm.call_log if e["method"] in ("chat_json", "chat_text")]
+    assert len(chat_entries) >= 2
+    assert all(e["num_gpu"] == 99 for e in chat_entries)
+    assert any(
+        e["schema"] == "_FastExecutiveSummary" and e["num_predict"] == 260
+        for e in chat_entries
+    )
+
+    # Run 2: enable_deep_scan=True -> base cache HIT + on-demand chunk embed backfill!
+    cfg_with_ds = cfg_no_ds.model_copy(update={"enable_deep_scan": True})
+    run_2 = await orchestrator.run_meeting_minutes(meeting.id, "preset-dev", cfg_with_ds)
+    assert run_2.metrics["cache_hit"] is True
+    assert run_2.metrics["deep_scan_enabled"] is True
+    assert run_2.metrics["deep_scan_facts_count"] == 1
+    stored_chunks_r2 = meetings_repo.get_chunks(meeting.id)
+    assert all(emb is not None and emb.size > 0 for _, emb in stored_chunks_r2)

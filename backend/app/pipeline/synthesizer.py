@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from backend.app.llm.client import LLMClient, LLMValidationError
+from backend.app.llm.client import LLMClient, LLMError, LLMValidationError
 from backend.app.models.schemas import (
     ActionItem,
     BulletItem,
     DetectedLanguage,
-    FactType,
     GlossaryTerm,
     GlossaryTermCreate,
     InclusionReason,
@@ -72,6 +72,12 @@ _PROMPT_ECHO_MARKERS: tuple[str, ...] = (
     "2-3 sentence prose overview",
     "null when absent",
     "strictly from selected facts",
+    "okay, let's",
+    "okay, i need to",
+    "the user wants",
+    "first, i need to",
+    "let's tackle this",
+    "let me analyze",
 )
 
 _SCHEMA_BACKTICK_RE = re.compile(
@@ -190,36 +196,84 @@ _EN_BOILERPLATE_WORDS = frozenset(
 )
 
 _require_all_properties = require_all_properties_in_schema
+_FAST_SUMMARY_NUM_PREDICT = 260
+_SUMMARY_LABEL_PREFIX_RE = re.compile(
+    r"^(?:executive\s+summary|podsumowanie\s+wykonawcze|podsumowanie|summary)\s*[:\-–—]\s*",
+    flags=re.IGNORECASE,
+)
+_SUMMARY_CODE_FENCE_RE = re.compile(
+    r"^\s*```(?:\w+)?\s*(.*?)\s*```\s*$",
+    flags=re.DOTALL,
+)
+
+
+class _FastExecutiveSummary(BaseModel):
+    model_config = ConfigDict(json_schema_extra=_require_all_properties)
+
+    executive_summary: str = ""
+
+    @field_validator("executive_summary", mode="before")
+    @classmethod
+    def _coerce_summary(cls, value: Any) -> str:
+        return "" if value is None else str(value)
 
 
 class _SynthesizedBullet(BaseModel):
     model_config = ConfigDict(json_schema_extra=_require_all_properties)
 
     fact_ids: list[str] = Field(default_factory=list)
-    text: str = Field(min_length=1)
-    fact_type: FactType = "discussion_point"
-    topic_tags: list[str] = Field(default_factory=list)
-    utterance_codes: list[str] = Field(default_factory=list)
+    text: str = ""
+
+    @field_validator("fact_ids", mode="before")
+    @classmethod
+    def _coerce_fact_ids(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value]
+        return [str(v) for v in value]
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _coerce_text(cls, value: Any) -> str:
+        return "" if value is None else str(value)
 
 
 class _SynthesizedActionItem(_SynthesizedBullet):
     model_config = ConfigDict(json_schema_extra=_require_all_properties)
 
-    fact_type: FactType = "action_item"
     owner: str | None = None
-    task: str = ""
     deadline: str | None = None
 
 
 class _SynthesizedMinutesPayload(BaseModel):
     model_config = ConfigDict(json_schema_extra=_require_all_properties)
 
-    executive_summary: str = Field(min_length=1)
+    executive_summary: str = ""
     for_you: list[_SynthesizedBullet] = Field(default_factory=list)
     decisions: list[_SynthesizedBullet] = Field(default_factory=list)
     action_items: list[_SynthesizedActionItem] = Field(default_factory=list)
     risks_and_questions: list[_SynthesizedBullet] = Field(default_factory=list)
     other_topics: list[_SynthesizedBullet] = Field(default_factory=list)
+
+    @field_validator("executive_summary", mode="before")
+    @classmethod
+    def _coerce_summary(cls, value: Any) -> str:
+        return "" if value is None else str(value)
+
+    @field_validator(
+        "for_you",
+        "decisions",
+        "action_items",
+        "risks_and_questions",
+        "other_topics",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_section_lists(cls, value: Any) -> list[Any]:
+        if value is None:
+            return []
+        return list(value)
 
 
 def _is_prompt_echo_or_placeholder(
@@ -261,6 +315,16 @@ def resolve_output_language(
     return "en" if detected_language == "en" else "pl"
 
 
+def _needs_cross_language_translation(
+    resolved_lang: ResolvedOutputLanguage,
+    detected_language: DetectedLanguage,
+) -> bool:
+    """Return True only when output language differs from the meeting's source language."""
+    return (resolved_lang == "en" and detected_language in ("pl", "mixed")) or (
+        resolved_lang == "pl" and detected_language == "en"
+    )
+
+
 def _format_glossary(glossary: Sequence[GlossaryTerm | GlossaryTermCreate]) -> str:
     if not glossary:
         return "None."
@@ -273,20 +337,13 @@ def _format_glossary(glossary: Sequence[GlossaryTerm | GlossaryTermCreate]) -> s
 
 def _format_selected_facts(selected_facts: Sequence[SelectedFact]) -> str:
     lines: list[str] = []
-    for sf in selected_facts:
+    for idx, sf in enumerate(selected_facts, start=1):
         f = sf.fact
-        codes = ", ".join(f.utterance_codes)
-        tags = ", ".join(f.topic_tags) if f.topic_tags else "-"
         meta_parts = [
-            f"id={f.id}",
+            f"id=F{idx}",
             f"type={f.fact_type}",
             f"section={sf.section_hint}",
             f"for_you={str(sf.in_for_you).lower()}",
-            f"reason={sf.inclusion_reason}",
-            f"global={sf.global_importance:.2f}",
-            f"role={sf.role_relevance:.2f}",
-            f"codes=[{codes}]",
-            f"tags=[{tags}]",
         ]
         if f.owner:
             meta_parts.append(f"owner={f.owner}")
@@ -321,34 +378,31 @@ def _merge_tags(base_tags: Sequence[str], extra_tags: Sequence[str]) -> list[str
     return merged
 
 
+def _build_fact_lookup(selected_facts: Sequence[SelectedFact]) -> dict[str, SelectedFact]:
+    """Map both compact ``F1..FN`` aliases and original fact IDs to their ``SelectedFact``."""
+    lookup: dict[str, SelectedFact] = {}
+    for idx, sf in enumerate(selected_facts, start=1):
+        lookup[f"F{idx}"] = sf
+        lookup[str(idx)] = sf
+        lookup[sf.fact.id] = sf
+    return lookup
+
+
 def _match_selected_facts(
     bullet: _SynthesizedBullet,
     facts_by_id: dict[str, SelectedFact],
-    selected_facts: Sequence[SelectedFact],
 ) -> list[SelectedFact]:
     matched: list[SelectedFact] = []
     seen_ids: set[str] = set()
-    for fid in bullet.fact_ids:
-        sf = facts_by_id.get(fid.strip())
+    for raw_fid in bullet.fact_ids:
+        cleaned = raw_fid.strip().strip("[]")
+        if not cleaned:
+            continue
+        sf = facts_by_id.get(cleaned) or facts_by_id.get(cleaned.upper())
         if sf is not None and sf.fact.id not in seen_ids:
             seen_ids.add(sf.fact.id)
             matched.append(sf)
-    if matched:
-        return matched
-
-    bullet_codes = set(_dedupe_codes(bullet.utterance_codes))
-    if not bullet_codes:
-        return []
-
-    scored_matches: list[tuple[int, int, SelectedFact]] = []
-    for sf in selected_facts:
-        sf_codes = set(_dedupe_codes(sf.fact.utterance_codes))
-        overlap = len(bullet_codes & sf_codes)
-        if overlap > 0:
-            type_match = int(sf.fact.fact_type == bullet.fact_type)
-            scored_matches.append((overlap, type_match, sf))
-    scored_matches.sort(key=lambda item: (-item[0], -item[1], item[2].fact.id))
-    return [scored_matches[0][2]] if scored_matches else []
+    return matched
 
 
 def _pick_inclusion_reason(matched: Sequence[SelectedFact]) -> InclusionReason:
@@ -357,42 +411,66 @@ def _pick_inclusion_reason(matched: Sequence[SelectedFact]) -> InclusionReason:
     return max((sf.inclusion_reason for sf in matched), key=lambda r: _REASON_PRIORITY.get(r, 0))
 
 
+def _derive_action_task(text: str, owner: str | None, deadline: str | None) -> str:
+    """Cleanly strip redundant leading owner prefix and trailing deadline from action text."""
+    cleaned = " ".join(text.split()).strip()
+    if not cleaned:
+        return ""
+
+    candidate = cleaned
+    if owner:
+        owner_clean = owner.strip()
+        if owner_clean:
+            stripped = re.sub(
+                rf"^{re.escape(owner_clean)}(?:\s*[:\-–—]\s*|\s+)",
+                "",
+                candidate,
+                count=1,
+                flags=re.IGNORECASE,
+            ).strip()
+            if len(stripped) >= 10 and len(stripped.split()) >= 2:
+                candidate = stripped
+
+    if deadline:
+        deadline_clean = deadline.strip()
+        if deadline_clean:
+            stripped = re.sub(
+                rf"(?:[,;:\-–—]?\s+){re.escape(deadline_clean)}[.!?\s]*$",
+                "",
+                candidate,
+                count=1,
+                flags=re.IGNORECASE,
+            ).strip()
+            if len(stripped) >= 10 and len(stripped.split()) >= 2:
+                candidate = stripped
+
+    candidate = candidate.strip().rstrip(",;:-–—").strip()
+    if len(candidate) < 8:
+        return cleaned
+    if candidate[0].islower():
+        candidate = candidate[0].upper() + candidate[1:]
+    return candidate
+
+
 def _build_bullet_from_synth(
     bullet: _SynthesizedBullet,
     bullet_id: str,
     matched: Sequence[SelectedFact],
 ) -> BulletItem:
-    if matched:
-        source_codes = _dedupe_codes(
-            [code for sf in matched for code in sf.fact.utterance_codes]
-        )
-        llm_codes = _dedupe_codes(bullet.utterance_codes)
-        # Keep LLM codes that exist in matched sources; fall back to full source codes.
-        codes = [c for c in llm_codes if c in set(source_codes)] or source_codes
-        global_imp = max(sf.global_importance for sf in matched)
-        role_rel = max(sf.role_relevance for sf in matched)
-        reason = _pick_inclusion_reason(matched)
-        is_deep_scan = any(sf.fact.scope == "role_deep_scan" for sf in matched)
-        tags = _merge_tags(
-            [tag for sf in matched for tag in sf.fact.topic_tags],
-            bullet.topic_tags,
-        )
-        fact_type = matched[0].fact.fact_type
-    else:
-        codes = _dedupe_codes(bullet.utterance_codes)
-        global_imp = 0.0
-        role_rel = 0.0
-        reason = "global_quota"
-        is_deep_scan = False
-        tags = _merge_tags([], bullet.topic_tags)
-        fact_type = bullet.fact_type
+    source_codes = _dedupe_codes([code for sf in matched for code in sf.fact.utterance_codes])
+    global_imp = max(sf.global_importance for sf in matched)
+    role_rel = max(sf.role_relevance for sf in matched)
+    reason = _pick_inclusion_reason(matched)
+    is_deep_scan = any(sf.fact.scope == "role_deep_scan" for sf in matched)
+    tags = _merge_tags([tag for sf in matched for tag in sf.fact.topic_tags], [])
+    fact_type = matched[0].fact.fact_type
 
     return BulletItem(
         id=bullet_id,
         text=bullet.text.strip(),
         fact_type=fact_type,
         topic_tags=tags,
-        utterance_codes=codes,
+        utterance_codes=source_codes,
         global_importance=round(global_imp, 4),
         role_relevance=round(role_rel, 4),
         inclusion_reason=reason,
@@ -437,7 +515,6 @@ def _build_action_from_synth(
     item: _SynthesizedActionItem,
     bullet_id: str,
     matched: Sequence[SelectedFact],
-    output_language: ResolvedOutputLanguage = "pl",
 ) -> ActionItem:
     base = _build_bullet_from_synth(item, bullet_id, matched)
     matched_owner = next(
@@ -458,18 +535,14 @@ def _build_action_from_synth(
     )
     raw_owner = _normalize_optional_str(item.owner) or matched_owner
     raw_deadline = _normalize_optional_str(item.deadline) or matched_deadline
-    raw_task = (item.task or "").strip()
-    if not raw_task or _is_prompt_echo_or_placeholder(raw_task, output_language):
-        task = base.text
-    else:
-        task = raw_task
 
     owner, deadline = _infer_action_fields(
         raw_owner,
         raw_deadline,
-        texts=[base.text, task, *(sf.fact.content for sf in matched)],
+        texts=[base.text, *(sf.fact.content for sf in matched)],
         quotes=[sf.fact.quote for sf in matched if sf.fact.quote],
     )
+    task = _derive_action_task(base.text, owner, deadline)
     return ActionItem(
         id=base.id,
         text=base.text,
@@ -511,6 +584,7 @@ def _materialize_action_item(sf: SelectedFact, bullet_id: str) -> ActionItem:
         texts=[text],
         quotes=[sf.fact.quote] if sf.fact.quote else (),
     )
+    task = _derive_action_task(text, owner, deadline)
     return ActionItem(
         id=bullet_id,
         text=text,
@@ -522,7 +596,7 @@ def _materialize_action_item(sf: SelectedFact, bullet_id: str) -> ActionItem:
         inclusion_reason=sf.inclusion_reason,
         is_deep_scan=sf.fact.scope == "role_deep_scan",
         owner=owner,
-        task=text,
+        task=task,
         deadline=deadline,
     )
 
@@ -616,6 +690,127 @@ def _default_executive_summary(
     return " ".join(sentences)
 
 
+def _materialize_minutes_document(
+    selected_facts: Sequence[SelectedFact],
+    *,
+    meeting_title: str,
+    role: RoleProfile,
+    output_language: ResolvedOutputLanguage,
+    executive_summary: str,
+) -> MinutesDocument:
+    """Deterministically materialize all 5 structured sections from selected facts (~0.001s)."""
+    for_you: list[BulletItem] = []
+    decisions: list[BulletItem] = []
+    action_items: list[ActionItem] = []
+    risks_and_questions: list[BulletItem] = []
+    other_topics: list[BulletItem] = []
+
+    for sf in selected_facts:
+        if sf.in_for_you:
+            for_you.append(_materialize_bullet(sf, f"b-fy-{len(for_you) + 1:02d}"))
+
+        target_global = default_section_for_fact_type(sf.fact.fact_type)
+        if target_global == "decisions":
+            decisions.append(_materialize_bullet(sf, f"b-dec-{len(decisions) + 1:02d}"))
+        elif target_global == "action_items":
+            action_items.append(_materialize_action_item(sf, f"b-act-{len(action_items) + 1:02d}"))
+        elif target_global == "risks_and_questions":
+            risks_and_questions.append(
+                _materialize_bullet(sf, f"b-rq-{len(risks_and_questions) + 1:02d}")
+            )
+        elif target_global == "other_topics" and not sf.in_for_you:
+            other_topics.append(_materialize_bullet(sf, f"b-oth-{len(other_topics) + 1:02d}"))
+
+    return MinutesDocument(
+        meeting_title=meeting_title,
+        role_name=role.name,
+        output_language=output_language,
+        executive_summary=executive_summary,
+        for_you=for_you,
+        decisions=decisions,
+        action_items=action_items,
+        risks_and_questions=risks_and_questions,
+        other_topics=other_topics,
+    )
+
+
+async def _generate_fast_executive_summary(
+    selected_facts: Sequence[SelectedFact],
+    *,
+    meeting_title: str,
+    role: RoleProfile,
+    resolved_lang: ResolvedOutputLanguage,
+    llm: LLMClient,
+    model: str | None = None,
+    num_ctx: int = 4096,
+    think: bool | None = None,
+    num_gpu: int | None = None,
+) -> str:
+    """Generate a crisp 2-3 sentence executive summary via a tiny 1-field chat_json call.
+
+    Using a structured 1-field JSON schema (``_FastExecutiveSummary``) prevents local
+    reasoning models like ``qwen3:4b`` from leaking untagged English chain-of-thought into
+    plain ``chat_text`` output while completing in ~2-3s on 4 GB GPUs.
+    """
+    lang_label = "Polish (pl)" if resolved_lang == "pl" else "English (en)"
+    fact_lines: list[str] = []
+    for sf in selected_facts[:20]:
+        f = sf.fact
+        extras: list[str] = []
+        if f.owner:
+            extras.append(f"owner: {f.owner}")
+        if f.deadline:
+            extras.append(f"deadline: {f.deadline}")
+        suffix = f" ({', '.join(extras)})" if extras else ""
+        fact_lines.append(f"- [{f.fact_type}] {f.content.strip()}{suffix}")
+
+    system_prompt = (
+        f"You write a concise 2-3 sentence executive summary strictly in {lang_label} "
+        "from verified meeting facts. Return JSON with a single `executive_summary` string "
+        "containing plain prose only — no headings, no bullet lists, no markdown formatting, "
+        "no utterance codes, and no chain-of-thought. Capture the main meeting topic, key "
+        "decisions, next steps, and critical risks strictly from the provided facts without "
+        "inventing any details or echoing instructions."
+    )
+    user_prompt = (
+        f"Meeting title: {meeting_title}\n"
+        f"Target role: {role.name}\n"
+        f"Facts:\n" + "\n".join(fact_lines)
+    )
+
+    try:
+        result = await llm.chat_json(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            _FastExecutiveSummary,
+            temperature=0.2,
+            num_ctx=num_ctx,
+            model=model,
+            think=think,
+            num_gpu=num_gpu,
+            num_predict=_FAST_SUMMARY_NUM_PREDICT,
+        )
+    except LLMError:
+        return _default_executive_summary(meeting_title, role, selected_facts, resolved_lang)
+
+    cleaned = result.executive_summary.strip()
+    fence_match = _SUMMARY_CODE_FENCE_RE.match(cleaned)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+    cleaned = " ".join(cleaned.split()).strip()
+    cleaned = _SUMMARY_LABEL_PREFIX_RE.sub("", cleaned).strip()
+
+    if (
+        not cleaned
+        or len(cleaned) < 15
+        or _is_prompt_echo_or_placeholder(cleaned, resolved_lang)
+    ):
+        return _default_executive_summary(meeting_title, role, selected_facts, resolved_lang)
+    return cleaned
+
+
 def _reconcile_minutes_document(
     payload: _SynthesizedMinutesPayload,
     selected_facts: Sequence[SelectedFact],
@@ -624,7 +819,7 @@ def _reconcile_minutes_document(
     role: RoleProfile,
     output_language: ResolvedOutputLanguage,
 ) -> MinutesDocument:
-    facts_by_id = {sf.fact.id: sf for sf in selected_facts}
+    facts_by_id = _build_fact_lookup(selected_facts)
 
     covered_for_you: set[str] = set()
     covered_decisions: set[str] = set()
@@ -636,7 +831,7 @@ def _reconcile_minutes_document(
     for item in payload.for_you:
         if _is_prompt_echo_or_placeholder(item.text, output_language):
             continue
-        matched = _match_selected_facts(item, facts_by_id, selected_facts)
+        matched = _match_selected_facts(item, facts_by_id)
         if not matched:
             continue
         covered_for_you.update(sf.fact.id for sf in matched)
@@ -646,7 +841,7 @@ def _reconcile_minutes_document(
     for item in payload.decisions:
         if _is_prompt_echo_or_placeholder(item.text, output_language):
             continue
-        matched = _match_selected_facts(item, facts_by_id, selected_facts)
+        matched = _match_selected_facts(item, facts_by_id)
         if not matched:
             continue
         covered_decisions.update(sf.fact.id for sf in matched)
@@ -658,7 +853,7 @@ def _reconcile_minutes_document(
     for item in payload.action_items:
         if _is_prompt_echo_or_placeholder(item.text, output_language):
             continue
-        matched = _match_selected_facts(item, facts_by_id, selected_facts)
+        matched = _match_selected_facts(item, facts_by_id)
         if not matched:
             continue
         covered_actions.update(sf.fact.id for sf in matched)
@@ -667,7 +862,6 @@ def _reconcile_minutes_document(
                 item,
                 f"b-act-{len(action_items) + 1:02d}",
                 matched,
-                output_language=output_language,
             )
         )
 
@@ -675,7 +869,7 @@ def _reconcile_minutes_document(
     for item in payload.risks_and_questions:
         if _is_prompt_echo_or_placeholder(item.text, output_language):
             continue
-        matched = _match_selected_facts(item, facts_by_id, selected_facts)
+        matched = _match_selected_facts(item, facts_by_id)
         if not matched:
             continue
         covered_risks.update(sf.fact.id for sf in matched)
@@ -687,7 +881,7 @@ def _reconcile_minutes_document(
     for item in payload.other_topics:
         if _is_prompt_echo_or_placeholder(item.text, output_language):
             continue
-        matched = _match_selected_facts(item, facts_by_id, selected_facts)
+        matched = _match_selected_facts(item, facts_by_id)
         if not matched:
             continue
         covered_other.update(sf.fact.id for sf in matched)
@@ -753,6 +947,8 @@ async def synthesize_minutes(
     model: str | None = None,
     num_ctx: int = 4096,
     think: bool | None = None,
+    num_gpu: int | None = None,
+    fast_synthesis: bool = True,
 ) -> MinutesDocument:
     """Synthesize a structured 6-section MinutesDocument strictly from selected facts."""
     resolved_lang = resolve_output_language(output_language, detected_language)
@@ -767,32 +963,52 @@ async def synthesize_minutes(
             ),
         )
 
+    # Fast Synthesis: deterministically materialize all 5 structured sections (~0.001s) and
+    # use one tiny chat_text call solely for executive_summary. Auto-disabled only when
+    # cross-language translation is requested.
+    if fast_synthesis and not _needs_cross_language_translation(resolved_lang, detected_language):
+        summary = await _generate_fast_executive_summary(
+            selected_facts,
+            meeting_title=meeting_title,
+            role=role,
+            resolved_lang=resolved_lang,
+            llm=llm,
+            model=model,
+            num_ctx=num_ctx,
+            think=think,
+            num_gpu=num_gpu,
+        )
+        return _materialize_minutes_document(
+            selected_facts,
+            meeting_title=meeting_title,
+            role=role,
+            output_language=resolved_lang,
+            executive_summary=summary,
+        )
+
     lang_label = "Polish (pl)" if resolved_lang == "pl" else "English (en)"
     detail_note = _DETAIL_INSTRUCTIONS.get(role.detail_level, _DETAIL_INSTRUCTIONS["medium"])
 
     system_prompt = (
         "You synthesize structured meeting minutes strictly offline from verified facts.\n"
-        f"Write every text field (executive_summary, bullet texts, and task descriptions) "
-        f"strictly in {lang_label}. Do NOT output English meta-text or field descriptions when "
-        "writing Polish, and NEVER copy prompt instructions or placeholder wording into any "
-        "JSON field.\n"
+        f"Write every text field (executive_summary and bullet texts) strictly in {lang_label}. "
+        "Do NOT output English meta-text or field descriptions when writing Polish, and NEVER "
+        "copy prompt instructions or placeholder wording into any JSON field.\n"
         f"Apply this detail style ({role.detail_level}): {detail_note}\n"
         "Use ONLY the facts listed in the user message — never invent decisions, owners, "
-        "deadlines, metrics, or utterance codes. If a source fact is a terse fragment such as a "
-        "bare date or bare metric, phrase the bullet as a complete, self-contained sentence "
-        "grounded strictly in the provided facts.\n"
+        "deadlines, or metrics. If a source fact is a terse fragment, phrase the bullet as a "
+        "complete, self-contained sentence grounded strictly in the provided facts.\n"
         "In executive_summary, write two or three natural sentences summarizing the real meeting "
         "topic, main decisions, next steps, and key risks.\n"
         "Route facts into sections cleanly: put highlights flagged for_you=true into for_you "
         "tailored for the target role; put decision facts into decisions; put action_item facts "
-        "into action_items with explicit owner, task, and deadline (use null only when absent "
-        "from the fact); put risk and open_question facts into risks_and_questions; and put any "
-        "remaining discussion_point or metric facts not already in for_you into other_topics.\n"
-        "Every bullet and action item MUST include non-empty fact_ids and exact utterance_codes "
-        "copied verbatim from the source facts. Keep every bullet `text` to ONE concise sentence "
-        "(under 22 words), keep each action item `task` short (5-12 words without repeating owner "
-        "or deadline), and keep `topic_tags` to at most 1-2 short tags so the JSON stays compact. "
-        "Leave a section list empty if no facts belong to it."
+        "into action_items with explicit owner and deadline (use null only when absent from the "
+        "fact); put risk and open_question facts into risks_and_questions; and put any remaining "
+        "discussion_point or metric facts not already in for_you into other_topics.\n"
+        "Every bullet and action item MUST include non-empty fact_ids using the compact aliases "
+        "(e.g. F1, F2) from the source list. Keep every bullet `text` to ONE concise sentence "
+        "(under 22 words) so the JSON stays compact. Leave a section list empty if no facts "
+        "belong to it."
     )
 
     user_prompt = (
@@ -815,6 +1031,7 @@ async def synthesize_minutes(
             num_ctx=num_ctx,
             model=model,
             think=think,
+            num_gpu=num_gpu,
         )
     except LLMValidationError:
         payload = _SynthesizedMinutesPayload(

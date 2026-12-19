@@ -108,6 +108,8 @@ class MockLLMClient:
         *,
         temperature: float = 0.1,
         num_ctx: int | None = None,
+        num_gpu: int | None = None,
+        num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
     ) -> T:
@@ -119,6 +121,8 @@ class MockLLMClient:
                 "model": model,
                 "temperature": temperature,
                 "num_ctx": num_ctx,
+                "num_gpu": num_gpu,
+                "num_predict": num_predict,
                 "think": think,
             }
         )
@@ -142,6 +146,8 @@ class MockLLMClient:
         *,
         temperature: float = 0.2,
         num_ctx: int | None = None,
+        num_gpu: int | None = None,
+        num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
     ) -> str:
@@ -152,6 +158,8 @@ class MockLLMClient:
                 "model": model,
                 "temperature": temperature,
                 "num_ctx": num_ctx,
+                "num_gpu": num_gpu,
+                "num_predict": num_predict,
                 "think": think,
             }
         )

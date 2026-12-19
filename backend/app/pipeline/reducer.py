@@ -11,6 +11,7 @@ from backend.app.llm.client import LLMClient, LLMError
 from backend.app.models.schemas import ExtractedFact, FactType
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{2,}")
+_NUMERIC_TOKEN_RE = re.compile(r"(?<!\w)q[1-4](?!\w)|\d+(?:[.,:/-]\d+)*%?", flags=re.IGNORECASE)
 
 # Fact types that may safely merge only when semantically near-identical.
 _COMPATIBLE_TYPE_PAIRS: frozenset[frozenset[FactType]] = frozenset(
@@ -56,6 +57,26 @@ def lexical_jaccard(text_a: str, text_b: str) -> float:
     if not toks_a or not toks_b:
         return 0.0
     return len(toks_a & toks_b) / len(toks_a | toks_b)
+
+
+def _extract_numeric_tokens(text: str) -> set[str]:
+    """Extract normalized numeric/date/quarter signatures (e.g. ``99.95%``, ``180``, ``q3``)."""
+    tokens: set[str] = set()
+    for raw in _NUMERIC_TOKEN_RE.findall(text):
+        norm = raw.lower()
+        # Normalize Polish decimal comma (99,95 -> 99.95) for consistent comparison.
+        norm = re.sub(r"(?<=\d),(?=\d)", ".", norm)
+        tokens.add(norm)
+    return tokens
+
+
+def has_numeric_conflict(fact_a: ExtractedFact, fact_b: ExtractedFact) -> bool:
+    """Return True if two facts contain conflicting numeric/date figures and must NOT merge."""
+    nums_a = _extract_numeric_tokens(f"{fact_a.content} {fact_a.deadline or ''}")
+    nums_b = _extract_numeric_tokens(f"{fact_b.content} {fact_b.deadline or ''}")
+    if not nums_a or not nums_b:
+        return False
+    return bool(nums_a - nums_b) and bool(nums_b - nums_a)
 
 
 def _are_types_compatible(
@@ -148,6 +169,8 @@ async def _llm_merge_cluster(
     cluster: list[ExtractedFact],
     llm: LLMClient,
     chat_model: str,
+    num_ctx: int = 4096,
+    num_gpu: int | None = None,
 ) -> ExtractedFact:
     rep = _pick_representative_fact(cluster)
     items_desc = "\n".join(
@@ -173,6 +196,8 @@ async def _llm_merge_cluster(
             ],
             MergedFactResponse,
             temperature=0.0,
+            num_ctx=num_ctx,
+            num_gpu=num_gpu,
             model=chat_model,
         )
     except LLMError:
@@ -210,6 +235,9 @@ async def reduce_and_deduplicate_facts(
     enable_embeddings: bool = True,
     sim_threshold: float = 0.84,
     auto_merge_threshold: float = 0.93,
+    use_llm_merge: bool = False,
+    num_ctx: int = 4096,
+    num_gpu: int | None = None,
 ) -> tuple[list[ExtractedFact], dict[str, list[float]]]:
     """Embed extracted facts in one batch, cluster duplicates, and merge clusters.
 
@@ -238,6 +266,7 @@ async def reduce_and_deduplicate_facts(
 
     # Union-Find clustering for compatible pairs meeting sim_threshold.
     parent = list(range(n))
+    members: dict[int, list[int]] = {i: [i] for i in range(n)}
 
     def find(x: int) -> int:
         while parent[x] != x:
@@ -245,25 +274,42 @@ async def reduce_and_deduplicate_facts(
             x = parent[x]
         return x
 
-    def union(a: int, b: int) -> None:
+    def can_merge_components(ra: int, rb: int) -> bool:
+        for a in members[ra]:
+            for b in members[rb]:
+                if has_numeric_conflict(facts[a], facts[b]):
+                    return False
+        return True
+
+    def union(a: int, b: int) -> bool:
         ra, rb = find(a), find(b)
-        if ra != rb:
-            if ra < rb:
-                parent[rb] = ra
-            else:
-                parent[ra] = rb
+        if ra == rb:
+            return True
+        if not can_merge_components(ra, rb):
+            return False
+        if ra < rb:
+            parent[rb] = ra
+            members[ra].extend(members.pop(rb))
+        else:
+            parent[ra] = rb
+            members[rb].extend(members.pop(ra))
+        return True
 
     linked_sims: dict[tuple[int, int], float] = {}
     for i in range(n):
         for j in range(i + 1, n):
             sim = float(sim_matrix[i, j])
-            if sim >= sim_threshold and _are_types_compatible(
-                facts[i].fact_type,
-                facts[j].fact_type,
-                sim,
-                auto_merge_threshold,
+            if (
+                sim >= sim_threshold
+                and _are_types_compatible(
+                    facts[i].fact_type,
+                    facts[j].fact_type,
+                    sim,
+                    auto_merge_threshold,
+                )
+                and not has_numeric_conflict(facts[i], facts[j])
+                and union(i, j)
             ):
-                union(i, j)
                 linked_sims[(i, j)] = sim
 
     clusters_by_root: dict[int, list[int]] = {}
@@ -286,13 +332,15 @@ async def reduce_and_deduplicate_facts(
                 if (a, b) in linked_sims
             ]
             min_edge_sim = min(edge_sims) if edge_sims else 1.0
-            if min_edge_sim >= auto_merge_threshold:
+            if not use_llm_merge or min_edge_sim >= auto_merge_threshold:
                 merged_fact = _deterministic_merge(cluster_facts)
             else:
                 merged_fact = await _llm_merge_cluster(
                     cluster=cluster_facts,
                     llm=llm,
                     chat_model=chat_model,
+                    num_ctx=num_ctx,
+                    num_gpu=num_gpu,
                 )
 
         reduced_facts.append(merged_fact)

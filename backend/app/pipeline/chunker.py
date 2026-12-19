@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import math
+import re
 
 from backend.app.models.schemas import Chunk, Utterance
+
+_PL_DIACRITIC_RE = re.compile(r"[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]")
+_DIGIT_RE = re.compile(r"\d")
+_PUNCT_RE = re.compile(r"[\[\]{}()<>:;,.!?/\\|@#$%^&*+=~`\"'-]")
 
 
 def format_timestamp(seconds: float | None) -> str:
@@ -17,22 +22,35 @@ def format_timestamp(seconds: float | None) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 
-def format_utterance_line(utterance: Utterance) -> str:
-    """Render a single utterance with its ``[Uxxx]`` anchor, optional timestamp, and speaker."""
-    ts = format_timestamp(utterance.start_sec)
-    if ts:
-        return f"[{utterance.utterance_code}] [{ts}] {utterance.speaker}: {utterance.text}"
+def format_utterance_line(
+    utterance: Utterance,
+    *,
+    include_timestamp: bool = False,
+) -> str:
+    """Render a single utterance with its ``[Uxxx]`` anchor, speaker, and optional timestamp."""
+    if include_timestamp:
+        ts = format_timestamp(utterance.start_sec)
+        if ts:
+            return f"[{utterance.utterance_code}] [{ts}] {utterance.speaker}: {utterance.text}"
     return f"[{utterance.utterance_code}] {utterance.speaker}: {utterance.text}"
 
 
 def estimate_tokens(text: str) -> int:
-    """Deterministic offline token estimate tuned for Polish, English, and Ponglish text."""
+    """Deterministic offline BPE-aware token estimate tuned for Polish, English, and Ponglish."""
     stripped = text.strip()
     if not stripped:
         return 0
-    # Blended char/word estimate: Polish morphology averages ~3.6 chars/token; English ~4.0.
-    char_est = len(stripped) / 3.7
-    word_est = len(stripped.split()) * 1.35
+    n_chars = len(stripped)
+    n_words = len(stripped.split())
+    n_diac = len(_PL_DIACRITIC_RE.findall(stripped))
+    n_digits = len(_DIGIT_RE.findall(stripped))
+    n_punct = len(_PUNCT_RE.findall(stripped))
+
+    pl_ratio = min(1.0, (n_diac / n_chars) / 0.035)
+    prose_chars = max(0, n_chars - n_digits - n_punct)
+    chars_per_tok = 4.0 - 0.95 * pl_ratio
+    char_est = (prose_chars / chars_per_tok) + (n_digits * 0.85) + (n_punct * 0.40)
+    word_est = n_words * (1.35 + 0.65 * pl_ratio)
     return max(1, math.ceil(max(char_est, word_est)))
 
 
@@ -43,14 +61,14 @@ def effective_chunk_target_tokens(requested_target: int, num_ctx: int) -> int:
     if num_ctx <= 0:
         return requested_target
     if num_ctx <= 4096:
-        return min(requested_target, 1100)
-    return min(requested_target, max(1100, int(num_ctx * 0.30)))
+        return min(requested_target, 1350)
+    return min(requested_target, max(1350, int(num_ctx * 0.30)))
 
 
 def chunk_utterances(
     utterances: list[Utterance],
     target_tokens: int = 1800,
-    overlap_utterances: int = 2,
+    overlap_utterances: int = 1,
 ) -> list[Chunk]:
     """Split utterances into overlapping chunks strictly along utterance boundaries.
 

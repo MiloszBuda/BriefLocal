@@ -172,6 +172,7 @@ class PipelineOrchestrator:
         chat_model: str,
         embed_model: str,
         num_ctx: int,
+        num_gpu: int | None = None,
         on_progress: ProgressCallback | None,
         stage_latencies_ms: dict[str, float],
     ) -> tuple[
@@ -215,8 +216,13 @@ class PipelineOrchestrator:
             }
 
             # Backfill missing embeddings in a single batched call if needed.
+            # Chunk embeddings are ONLY needed when Role Deep Scan is enabled.
             if config.enable_embeddings:
-                missing_chunks = [c for c in chunks if c.chunk_index not in chunk_embeddings]
+                missing_chunks = (
+                    [c for c in chunks if c.chunk_index not in chunk_embeddings]
+                    if config.enable_deep_scan
+                    else []
+                )
                 missing_facts = [f for f in base_facts if f.id not in fact_embeddings]
                 if missing_chunks or missing_facts:
                     batch_texts = [c.text for c in missing_chunks] + [
@@ -298,6 +304,7 @@ class PipelineOrchestrator:
             self.llm,
             model=chat_model,
             num_ctx=num_ctx,
+            num_gpu=num_gpu,
             on_progress=_chunk_progress,
         )
         stage_latencies_ms["extracting"] = round((time.perf_counter() - t_ext) * 1000.0, 2)
@@ -311,7 +318,7 @@ class PipelineOrchestrator:
             percent=50.0,
         )
         chunk_embeddings = {}
-        if config.enable_embeddings and chunks:
+        if config.enable_embeddings and config.enable_deep_scan and chunks:
             chunk_vecs = await self.llm.embed_batch(
                 [c.text for c in chunks],
                 model=embed_model,
@@ -329,6 +336,9 @@ class PipelineOrchestrator:
             enable_embeddings=config.enable_embeddings,
             sim_threshold=self.settings.dedup_sim_threshold,
             auto_merge_threshold=self.settings.dedup_auto_merge_threshold,
+            use_llm_merge=self.settings.use_llm_reduce_merge,
+            num_ctx=num_ctx,
+            num_gpu=num_gpu,
         )
 
         self.meetings.save_chunks(
@@ -363,6 +373,7 @@ class PipelineOrchestrator:
         chat_model: str,
         embed_model: str,
         num_ctx: int,
+        num_gpu: int | None = None,
         on_progress: ProgressCallback | None,
         stage_latencies_ms: dict[str, float],
     ) -> tuple[list[ExtractedFact], dict[str, list[float]], bool]:
@@ -420,6 +431,7 @@ class PipelineOrchestrator:
             embed_model=embed_model,
             chat_model=chat_model,
             num_ctx=num_ctx,
+            num_gpu=num_gpu,
             top_k=self.settings.deep_scan_top_k,
             enable_embeddings=config.enable_embeddings,
         )
@@ -476,6 +488,10 @@ class PipelineOrchestrator:
             meeting.adhoc_glossary,
         )
         chat_model, num_ctx, disable_thinking = self.settings.resolve_model(
+            config.model_profile,
+            config.model_name,
+        )
+        num_gpu = self.settings.resolve_model_num_gpu(
             config.model_profile,
             config.model_name,
         )
@@ -593,6 +609,7 @@ class PipelineOrchestrator:
             chat_model=chat_model,
             embed_model=embed_model,
             num_ctx=num_ctx,
+            num_gpu=num_gpu,
             on_progress=on_progress,
             stage_latencies_ms=stage_latencies_ms,
         )
@@ -611,6 +628,7 @@ class PipelineOrchestrator:
                 chat_model=chat_model,
                 embed_model=embed_model,
                 num_ctx=num_ctx,
+                num_gpu=num_gpu,
                 on_progress=on_progress,
                 stage_latencies_ms=stage_latencies_ms,
             )
@@ -643,6 +661,7 @@ class PipelineOrchestrator:
             embed_model=embed_model,
             num_ctx=num_ctx,
             think=think_flag,
+            num_gpu=num_gpu,
         )
         selected_facts = select_facts_with_quotas(
             scored_facts,
@@ -671,6 +690,8 @@ class PipelineOrchestrator:
             model=chat_model,
             num_ctx=num_ctx,
             think=think_flag,
+            num_gpu=num_gpu,
+            fast_synthesis=config.fast_synthesis,
         )
         stage_latencies_ms["synthesizing"] = round((time.perf_counter() - t_syn) * 1000.0, 2)
 
@@ -690,6 +711,8 @@ class PipelineOrchestrator:
             model=chat_model,
             num_ctx=num_ctx,
             think=think_flag,
+            num_gpu=num_gpu,
+            source_fact_texts={sf.fact.content.strip().lower() for sf in selected_facts},
         )
         stage_latencies_ms["verifying"] = round((time.perf_counter() - t_ver) * 1000.0, 2)
 

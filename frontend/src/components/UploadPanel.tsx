@@ -23,6 +23,21 @@ import type {
 import { getShortModelLabel } from '../utils/format';
 
 export const ASR_PROFILE_STORAGE_KEY = 'brieflocal-asr-profile';
+export const SPEED_MODE_STORAGE_KEY = 'brieflocal-speed-mode';
+
+export type SpeedMode = 'fast' | 'accurate';
+
+export function getStoredSpeedMode(): SpeedMode {
+  try {
+    const saved = localStorage.getItem(SPEED_MODE_STORAGE_KEY);
+    if (saved === 'fast' || saved === 'accurate') {
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'fast';
+}
 
 const AUDIO_VIDEO_EXTENSIONS = new Set([
   'mp3',
@@ -189,11 +204,16 @@ export function UploadPanel({
   const [modelProfile, setModelProfile] = useState<string>('fast_4gb');
 
   // Options popup state
+  const [initialSpeedMode] = useState<SpeedMode>(() => getStoredSpeedMode());
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>('auto');
   const [asrProfile, setAsrProfile] = useState<ASRProfileId>(resolvedDefaultAsr);
+  const [fastSynthesis, setFastSynthesis] = useState(initialSpeedMode === 'fast');
+  const [selectiveLlmVerification, setSelectiveLlmVerification] = useState(true);
   const [enableDeepScan, setEnableDeepScan] = useState(false);
-  const [enableLlmVerification, setEnableLlmVerification] = useState(true);
+  const [enableLlmVerification, setEnableLlmVerification] = useState(
+    initialSpeedMode === 'accurate',
+  );
   const [strictVerification, setStrictVerification] = useState(false);
 
   useEffect(() => {
@@ -208,7 +228,9 @@ export function UploadPanel({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [isBaseline, setIsBaseline] = useState(false);
   const [enableEmbeddings, setEnableEmbeddings] = useState(true);
-  const [enableLlmScoring, setEnableLlmScoring] = useState(true);
+  const [enableLlmScoring, setEnableLlmScoring] = useState(
+    initialSpeedMode === 'accurate',
+  );
   const [forceReextract, setForceReextract] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -217,16 +239,69 @@ export function UploadPanel({
   const effectiveRoleId = roleId || roles[0]?.id || 'preset-pm';
   const selectedIsAudio = inputMode === 'file' && isAudioFile(file);
 
-  const nonDefaultCount = useMemo(() => {
+  const activePreset = useMemo<SpeedMode | null>(() => {
+    if (
+      fastSynthesis &&
+      !enableLlmScoring &&
+      !enableLlmVerification &&
+      !strictVerification &&
+      selectiveLlmVerification
+    ) {
+      return 'fast';
+    }
+    if (
+      !fastSynthesis &&
+      enableLlmScoring &&
+      enableLlmVerification &&
+      selectiveLlmVerification
+    ) {
+      return 'accurate';
+    }
+    return null;
+  }, [
+    fastSynthesis,
+    enableLlmScoring,
+    enableLlmVerification,
+    strictVerification,
+    selectiveLlmVerification,
+  ]);
+
+  const applySpeedMode = (mode: SpeedMode) => {
+    try {
+      localStorage.setItem(SPEED_MODE_STORAGE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+    if (mode === 'fast') {
+      setFastSynthesis(true);
+      setEnableLlmScoring(false);
+      setEnableLlmVerification(false);
+      setStrictVerification(false);
+      setSelectiveLlmVerification(true);
+    } else {
+      setFastSynthesis(false);
+      setEnableLlmScoring(true);
+      setEnableLlmVerification(true);
+      setSelectiveLlmVerification(true);
+    }
+  };
+
+  const activeOptionsCount = useMemo(() => {
     let count = 0;
     if (outputLanguage !== 'auto') count++;
     if (asrProfile !== resolvedDefaultAsr) count++;
+    if (activePreset === 'accurate') {
+      count++;
+    } else if (activePreset === null) {
+      if (!fastSynthesis) count++;
+      if (enableLlmScoring) count++;
+      if (enableLlmVerification) count++;
+      if (!selectiveLlmVerification) count++;
+    }
     if (enableDeepScan) count++;
-    if (!enableLlmVerification) count++;
     if (strictVerification) count++;
     if (isBaseline) count++;
     if (!enableEmbeddings) count++;
-    if (!enableLlmScoring) count++;
     if (forceReextract) count++;
     const validTerms = adhocGlossary.filter((g) => g.term.trim() && g.expansion.trim()).length;
     if (validTerms > 0) count++;
@@ -235,12 +310,15 @@ export function UploadPanel({
     outputLanguage,
     asrProfile,
     resolvedDefaultAsr,
-    enableDeepScan,
+    activePreset,
+    fastSynthesis,
+    enableLlmScoring,
     enableLlmVerification,
+    selectiveLlmVerification,
+    enableDeepScan,
     strictVerification,
     isBaseline,
     enableEmbeddings,
-    enableLlmScoring,
     forceReextract,
     adhocGlossary,
   ]);
@@ -324,6 +402,8 @@ export function UploadPanel({
         enable_llm_scoring: enableLlmScoring,
         enable_embeddings: enableEmbeddings,
         force_reextract: forceReextract,
+        fast_synthesis: isBaseline ? false : fastSynthesis,
+        selective_llm_verification: isBaseline ? false : selectiveLlmVerification,
         mode: isBaseline ? 'baseline' : 'pipeline',
       },
     });
@@ -531,7 +611,7 @@ export function UploadPanel({
             >
               <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
               <span>Opcje</span>
-              {nonDefaultCount > 0 && (
+              {activeOptionsCount > 0 && (
                 <span
                   className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-[4px] font-mono text-[10px] font-semibold"
                   style={{
@@ -539,7 +619,7 @@ export function UploadPanel({
                     color: 'var(--accent)',
                   }}
                 >
-                  {nonDefaultCount}
+                  {activeOptionsCount}
                 </span>
               )}
             </button>
@@ -584,8 +664,79 @@ export function UploadPanel({
 
             {/* Modal Body */}
             <div className="p-5 overflow-y-auto space-y-6">
-              {/* 1. Output Language */}
+              {/* 0. Speed Preset Selector */}
               <div>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)]">
+                    Tryb szybkości
+                  </p>
+                  {activePreset === null && (
+                    <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                      Własny
+                    </span>
+                  )}
+                </div>
+                <div
+                  role="group"
+                  aria-label="Tryb szybkości"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+                >
+                  {(
+                    [
+                      {
+                        id: 'fast',
+                        label: 'Szybki',
+                        badge: 'domyślny',
+                        subtitle: 'Najlepszy dla 4 GB VRAM (~1–2 min)',
+                      },
+                      {
+                        id: 'accurate',
+                        label: 'Dokładny',
+                        badge: null,
+                        subtitle: 'Pełna synteza i selektywna weryfikacja LLM',
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const isSelected = activePreset === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => applySpeedMode(opt.id)}
+                        className={`rounded-[4px] border px-3 py-2 text-left transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)] border-[var(--cta-bg)]'
+                            : 'bg-[var(--surface)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-xs font-semibold">{opt.label}</span>
+                          {opt.badge && (
+                            <span
+                              className={`font-mono text-[10px] ${
+                                isSelected ? 'opacity-75' : 'text-[var(--ink-muted)]'
+                              }`}
+                            >
+                              ({opt.badge})
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className={`mt-0.5 text-[11px] leading-snug ${
+                            isSelected ? 'opacity-80' : 'text-[var(--ink-muted)]'
+                          }`}
+                        >
+                          {opt.subtitle}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 1. Output Language */}
+              <div className="pt-4 border-t border-[var(--border-subtle)]">
                 <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-2">
                   Język wynikowy
                 </p>
@@ -787,6 +938,20 @@ export function UploadPanel({
                       checked={enableEmbeddings}
                       disabled={isBaseline}
                       onChange={setEnableEmbeddings}
+                    />
+                    <OptionCheckbox
+                      title="Szybka synteza (1 wywołanie LLM)"
+                      description="Składa sekcje deterministycznie z faktów i generuje krótkie podsumowanie przez LLM."
+                      checked={fastSynthesis}
+                      disabled={isBaseline}
+                      onChange={setFastSynthesis}
+                    />
+                    <OptionCheckbox
+                      title="Selektywna weryfikacja LLM"
+                      description="Uruchamia weryfikację LLM tylko dla punktów niepewnych heurystycznie."
+                      checked={selectiveLlmVerification}
+                      disabled={isBaseline || !enableLlmVerification}
+                      onChange={setSelectiveLlmVerification}
                     />
                     <OptionCheckbox
                       title="Scoring LLM"

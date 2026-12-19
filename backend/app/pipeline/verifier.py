@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.app.llm.client import LLMClient
 from backend.app.models.schemas import (
@@ -47,17 +47,169 @@ _STATUS_SEVERITY: dict[VerificationStatus, int] = {
     "unsupported": 3,
 }
 
-_VERIFY_BATCH_SIZE = 12
+_VERIFY_BATCH_SIZE = 20
+_SELECTIVE_OVERLAP_THRESHOLD = 0.40
+
+_OVERLAP_STOPWORDS = frozenset(
+    {
+        # Polish stopwords
+        "aby",
+        "ale",
+        "albo",
+        "bez",
+        "będzie",
+        "bedzie",
+        "być",
+        "byc",
+        "był",
+        "byl",
+        "była",
+        "byla",
+        "było",
+        "bylo",
+        "czy",
+        "dla",
+        "gdzie",
+        "jak",
+        "jako",
+        "jego",
+        "jej",
+        "jest",
+        "jeszcze",
+        "już",
+        "juz",
+        "kiedy",
+        "który",
+        "ktory",
+        "która",
+        "ktora",
+        "które",
+        "ktore",
+        "lub",
+        "mają",
+        "maja",
+        "mamy",
+        "może",
+        "moze",
+        "można",
+        "mozna",
+        "musi",
+        "nad",
+        "nam",
+        "nas",
+        "nie",
+        "oraz",
+        "pod",
+        "przed",
+        "przez",
+        "przy",
+        "się",
+        "sie",
+        "są",
+        "sa",
+        "tak",
+        "tam",
+        "tego",
+        "tej",
+        "ten",
+        "też",
+        "tez",
+        "tym",
+        "tylko",
+        "więc",
+        "wiec",
+        "żeby",
+        "zeby",
+        # English stopwords
+        "about",
+        "after",
+        "all",
+        "also",
+        "and",
+        "are",
+        "been",
+        "before",
+        "but",
+        "can",
+        "for",
+        "from",
+        "has",
+        "have",
+        "into",
+        "its",
+        "more",
+        "not",
+        "our",
+        "out",
+        "over",
+        "should",
+        "that",
+        "the",
+        "their",
+        "there",
+        "these",
+        "they",
+        "this",
+        "was",
+        "were",
+        "what",
+        "when",
+        "which",
+        "will",
+        "with",
+        "would",
+    }
+)
 
 
 class _BulletJudgment(BaseModel):
-    bullet_id: str
+    idx: int
     status: Literal["supported", "partial", "unsupported"]
     note: str = ""
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _coerce_note(cls, value: Any) -> str:
+        return "" if value is None else str(value)
 
 
 class _BatchVerificationResult(BaseModel):
     judgments: list[_BulletJudgment] = Field(default_factory=list)
+
+
+def _content_overlap_score(bullet_text: str, cited_utts: Sequence[Utterance]) -> float:
+    """Stage 1.5 deterministic stem-aware content-word overlap against cited utterances (~1 ms)."""
+    if not cited_utts:
+        return 0.0
+    cleaned_bullet = _CODE_CLEAN_RE.sub("", bullet_text.lower())
+    bullet_tokens = [
+        tok
+        for tok in _WORD_RE.findall(cleaned_bullet)
+        if (len(tok) >= 3 or any(ch.isdigit() for ch in tok)) and tok not in _OVERLAP_STOPWORDS
+    ]
+    if not bullet_tokens:
+        return 1.0
+
+    source_combined = " ".join(f"{u.speaker} {u.text}" for u in cited_utts).lower()
+    source_tokens = set(_WORD_RE.findall(source_combined))
+    if not source_tokens:
+        return 0.0
+
+    source_stems = {tok[:4] for tok in source_tokens if len(tok) >= 4}
+    unique_bullet_tokens = list(dict.fromkeys(bullet_tokens))
+
+    matched = 0.0
+    for tok in unique_bullet_tokens:
+        if tok in source_tokens:
+            matched += 1.0
+        elif len(tok) >= 4 and tok[:4] in source_stems:
+            matched += 0.85
+
+    return max(0.0, min(1.0, matched / len(unique_bullet_tokens)))
+
+
+def _bullet_dedup_key(bullet: BulletItem) -> tuple[str, tuple[str, ...]]:
+    return (bullet.text.strip().lower(), tuple(bullet.utterance_codes))
 
 
 def _normalize_code(raw: str) -> str:
@@ -332,24 +484,90 @@ async def _run_llm_faithfulness_stage2(
     model: str | None,
     num_ctx: int,
     think: bool | None,
-) -> MinutesDocument:
-    """Run batched Stage 2 LLM faithfulness verification on bullets that passed Stage 1."""
-    # Deduplicate check requests by bullet.id while preserving all bullets with spans.
-    candidates: list[BulletItem] = [
-        b
-        for b in _iter_all_bullets(doc)
-        if b.source_spans and b.verification_status != "unsupported"
-    ]
-    if not candidates:
-        return doc
+    num_gpu: int | None = None,
+    selective: bool = True,
+    source_fact_texts: Collection[str] | None = None,
+) -> tuple[MinutesDocument, int, int]:
+    """Run deduplicated, optionally selective Stage 2 LLM faithfulness verification."""
+    normalized_source_facts: set[str] | None = (
+        {text.strip().lower() for text in source_fact_texts if text.strip()}
+        if source_fact_texts is not None
+        else None
+    )
 
-    judgments_by_id: dict[str, _BulletJudgment] = {}
+    # Deduplicate identical bullets across sections (e.g. for_you + decisions/risks)
+    # by (normalized_text, tuple(utterance_codes)) so each unique claim is checked at most once.
+    unique_by_key: dict[tuple[str, tuple[str, ...]], BulletItem] = {}
+    key_has_partial: dict[tuple[str, tuple[str, ...]], bool] = {}
+
+    for bullet in _iter_all_bullets(doc):
+        if not bullet.source_spans or bullet.verification_status == "unsupported":
+            continue
+        key = _bullet_dedup_key(bullet)
+        if key not in unique_by_key:
+            unique_by_key[key] = bullet
+            key_has_partial[key] = bullet.verification_status == "partial"
+        elif bullet.verification_status == "partial":
+            key_has_partial[key] = True
+
+    if not unique_by_key:
+        return doc, 0, 0
+
+    candidates: list[tuple[tuple[str, tuple[str, ...]], BulletItem]] = []
+    skipped_count = 0
+    for key, bullet in unique_by_key.items():
+        if selective:
+            cited_utts = [
+                utt_map[code.upper()]
+                for code in bullet.utterance_codes
+                if code.upper() in utt_map
+            ]
+            overlap = _content_overlap_score(bullet.text, cited_utts)
+            is_rewritten = (
+                normalized_source_facts is not None
+                and bullet.text.strip().lower() not in normalized_source_facts
+            )
+            needs_llm = (
+                key_has_partial[key]
+                or overlap < _SELECTIVE_OVERLAP_THRESHOLD
+                or is_rewritten
+            )
+            if not needs_llm:
+                skipped_count += 1
+                continue
+        candidates.append((key, bullet))
+
+    if not candidates:
+        return doc, 0, skipped_count
+
+    system_prompt = (
+        "You are a strict faithfulness verifier for meeting minutes.\n"
+        "For each bullet, compare it ONLY against its cited utterances and assign:\n"
+        "- `supported`: every claim, owner, number, and deadline is directly backed by "
+        "the cited utterances.\n"
+        "- `partial`: core claim is supported, but a detail (owner, deadline, metric, "
+        "or nuance) is imprecise or weakly implied.\n"
+        "- `unsupported`: contradicts the cited utterances or invents unsupported "
+        "claims.\n"
+        "Special rule for `open_question` and `risk` bullets:\n"
+        "- An `open_question` or `risk` bullet is `supported` if the cited utterance "
+        "raises, asks, or mentions that question/concern — it does NOT need to contain "
+        "an answer or resolution.\n"
+        "Note formatting rules:\n"
+        "- Write `note` in the SAME language as the bullet (`Polish` for Polish "
+        "bullets, `English` for English bullets) in at most 1 concise sentence "
+        "(under 20 words).\n"
+        "- Leave `note` empty when `status` is `supported`.\n"
+        "Return JSON with `judgments`: list of `{idx, status, note}` for each 1-based "
+        "bullet number `idx`."
+    )
+
+    judgments_by_key: dict[tuple[str, tuple[str, ...]], _BulletJudgment] = {}
     for start in range(0, len(candidates), _VERIFY_BATCH_SIZE):
         batch = candidates[start : start + _VERIFY_BATCH_SIZE]
-        valid_ids = {b.id for b in batch}
 
         blocks: list[str] = []
-        for bullet in batch:
+        for idx, (_key, bullet) in enumerate(batch, start=1):
             cited_lines = []
             for code in bullet.utterance_codes:
                 utt = utt_map.get(code.upper())
@@ -359,38 +577,13 @@ async def _run_llm_faithfulness_stage2(
             if isinstance(bullet, ActionItem):
                 extra = f" | owner={bullet.owner or '-'} | deadline={bullet.deadline or '-'}"
             blocks.append(
-                f"Bullet id={bullet.id} | type={bullet.fact_type}: {bullet.text}{extra}\n"
+                f"Bullet #{idx} | type={bullet.fact_type}: {bullet.text}{extra}\n"
                 f"Cited utterances:\n" + "\n".join(cited_lines)
             )
 
         messages = [
-            {
-                "role": "system",
-                "content": (
-                    "You are a strict faithfulness verifier for meeting minutes.\n"
-                    "For each bullet, compare it ONLY against its cited utterances and assign:\n"
-                    "- `supported`: every claim, owner, number, and deadline is directly backed by "
-                    "the cited utterances.\n"
-                    "- `partial`: core claim is supported, but a detail (owner, deadline, metric, "
-                    "or nuance) is imprecise or weakly implied.\n"
-                    "- `unsupported`: contradicts the cited utterances or invents unsupported "
-                    "claims.\n"
-                    "Special rule for `open_question` and `risk` bullets:\n"
-                    "- An `open_question` or `risk` bullet is `supported` if the cited utterance "
-                    "raises, asks, or mentions that question/concern — it does NOT need to contain "
-                    "an answer or resolution.\n"
-                    "Note formatting rules:\n"
-                    "- Write `note` in the SAME language as the bullet (`Polish` for Polish "
-                    "bullets, `English` for English bullets) in at most 1 concise sentence "
-                    "(under 20 words).\n"
-                    "- Leave `note` empty when `status` is `supported`.\n"
-                    "Return JSON with `judgments`: list of `{bullet_id, status, note}`."
-                ),
-            },
-            {
-                "role": "user",
-                "content": "\n\n".join(blocks),
-            },
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": "\n\n".join(blocks)},
         ]
         result = await llm.chat_json(
             messages,
@@ -399,16 +592,18 @@ async def _run_llm_faithfulness_stage2(
             num_ctx=num_ctx,
             model=model,
             think=think,
+            num_gpu=num_gpu,
         )
         for judgment in result.judgments:
-            if judgment.bullet_id in valid_ids:
-                judgments_by_id[judgment.bullet_id] = judgment
+            if 1 <= judgment.idx <= len(batch):
+                key = batch[judgment.idx - 1][0]
+                judgments_by_key[key] = judgment
 
-    if not judgments_by_id:
-        return doc
+    if not judgments_by_key:
+        return doc, len(candidates), skipped_count
 
     def _merge_verdict(bullet: Any) -> Any:
-        judgment = judgments_by_id.get(bullet.id)
+        judgment = judgments_by_key.get(_bullet_dedup_key(bullet))
         if judgment is None:
             return bullet
 
@@ -436,7 +631,7 @@ async def _run_llm_faithfulness_stage2(
             }
         )
 
-    return doc.model_copy(
+    updated_doc = doc.model_copy(
         update={
             "for_you": [_merge_verdict(b) for b in doc.for_you],
             "decisions": [_merge_verdict(b) for b in doc.decisions],
@@ -445,6 +640,7 @@ async def _run_llm_faithfulness_stage2(
             "other_topics": [_merge_verdict(b) for b in doc.other_topics],
         }
     )
+    return updated_doc, len(candidates), skipped_count
 
 
 async def verify_minutes_document(
@@ -456,8 +652,10 @@ async def verify_minutes_document(
     model: str | None = None,
     num_ctx: int = 4096,
     think: bool | None = None,
+    num_gpu: int | None = None,
+    source_fact_texts: Collection[str] | None = None,
 ) -> tuple[MinutesDocument, dict[str, Any]]:
-    """Run 2-stage verification (deterministic Stage 1 + optional LLM Stage 2 + strict drop)."""
+    """Run 2-stage verification (deterministic Stage 1 + Stage 1.5 + optional LLM Stage 2)."""
     stage1_doc, stage1_metrics = ground_and_verify_deterministic(
         doc,
         utterances,
@@ -466,14 +664,22 @@ async def verify_minutes_document(
     utt_map = {u.utterance_code.upper(): u for u in utterances}
 
     verified_doc = stage1_doc
+    stage2_verified_count = 0
+    stage2_skipped_count = 0
     if config.enable_llm_verification:
-        verified_doc = await _run_llm_faithfulness_stage2(
-            stage1_doc,
-            utt_map,
-            llm,
-            model=model,
-            num_ctx=num_ctx,
-            think=think,
+        selective = bool(getattr(config, "selective_llm_verification", True))
+        verified_doc, stage2_verified_count, stage2_skipped_count = (
+            await _run_llm_faithfulness_stage2(
+                stage1_doc,
+                utt_map,
+                llm,
+                model=model,
+                num_ctx=num_ctx,
+                think=think,
+                num_gpu=num_gpu,
+                selective=selective,
+                source_fact_texts=source_fact_texts,
+            )
         )
 
     total_before = len(_iter_all_bullets(verified_doc))
@@ -489,4 +695,6 @@ async def verify_minutes_document(
         llm_verification_enabled=config.enable_llm_verification,
         strict_verification=config.strict_verification,
     )
+    metrics["stage2_verified_count"] = stage2_verified_count
+    metrics["stage2_skipped_count"] = stage2_skipped_count
     return verified_doc, metrics

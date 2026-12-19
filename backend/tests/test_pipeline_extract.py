@@ -20,17 +20,20 @@ from backend.app.pipeline.chunker import (
     chunk_utterances,
     effective_chunk_target_tokens,
     estimate_tokens,
+    format_utterance_line,
 )
 from backend.app.pipeline.deep_scan import run_role_deep_scan
 from backend.app.pipeline.extractor import (
     ChunkExtractionResponse,
     RawExtractedFact,
+    build_deterministic_quote,
     extract_action_owner_and_deadline,
     extract_chunk_facts,
     extract_meeting_facts,
 )
 from backend.app.pipeline.reducer import (
     MergedFactResponse,
+    has_numeric_conflict,
     lexical_jaccard,
     reduce_and_deduplicate_facts,
 )
@@ -125,12 +128,51 @@ def test_chunker_handles_single_huge_utterance_gracefully() -> None:
 
 
 def test_effective_chunk_target_tokens_caps_for_4k_vram_profiles() -> None:
-    assert effective_chunk_target_tokens(1800, 4096) == 1100
-    assert effective_chunk_target_tokens(1800, 2048) == 1100
+    assert effective_chunk_target_tokens(1800, 4096) == 1350
+    assert effective_chunk_target_tokens(1800, 2048) == 1350
     assert effective_chunk_target_tokens(850, 4096) == 850
     assert effective_chunk_target_tokens(1800, 6144) == 1800
     with pytest.raises(ValueError):
         effective_chunk_target_tokens(0, 4096)
+
+
+def test_polish_aware_estimate_tokens_and_no_timestamp_format_utterance_line() -> None:
+    # Polish text with diacritics should yield higher BPE token count than same-length English
+    pl_text = (
+        "Zatwierdziliśmy wdrożenie płatności zbliżeniowych oraz rozszerzenie zespołu "
+        "inżynierów bezpieczeństwa przed końcem kwartału."
+    )
+    en_text = (
+        "We approved the launch of standard billing features and expansion of the core "
+        "platform engineering team before the end of quarter."
+    )
+    assert estimate_tokens(pl_text) > estimate_tokens(en_text)
+
+    # Digits and timestamps carry meaningful BPE token cost
+    with_ts = "[U001] [00:12:34] Anna: Test 180 tys. PLN na 2025-10-15."
+    without_ts = "[U001] Anna: Test 180 tys. PLN na 2025-10-15."
+    assert estimate_tokens(with_ts) >= estimate_tokens(without_ts) + 5
+
+    utt = Utterance(
+        utterance_code="U004",
+        seq_index=3,
+        speaker="Marek",
+        start_sec=75.0,
+        end_sec=82.0,
+        start_char=0,
+        end_char=30,
+        text="Wdrażamy PgBouncer w czwartek.",
+    )
+    default_line = format_utterance_line(utt)
+    assert default_line == "[U004] Marek: Wdrażamy PgBouncer w czwartek."
+    assert "[00:01:15]" not in default_line
+
+    ts_line = format_utterance_line(utt, include_timestamp=True)
+    assert ts_line == "[U004] [00:01:15] Marek: Wdrażamy PgBouncer w czwartek."
+
+    # Default chunk_utterances omits [HH:MM:SS] to save prompt tokens
+    chunks = chunk_utterances([utt], target_tokens=500)
+    assert "[00:01:15]" not in chunks[0].text
 
 
 # ---------------------------------------------------------------------------
@@ -226,17 +268,13 @@ async def test_extractor_filters_invalid_utterance_codes_and_reports_progress() 
                         content="Zatwierdzono migrację na Kubernetes w piątek.",
                         owner="N/A",
                         deadline="piątek",
-                        topic_tags=["K8s", "k8s", "deployment"],
                         utterance_codes=["[u001]", "U999"],  # U999 must be stripped!
-                        quote="Migracja na K8s w piątek.",
                         base_global_importance=0.9,
                     ),
                     RawExtractedFact(
                         fact_type="risk",
                         content="Halucynowany fakt bez poprawnego kodu.",
                         utterance_codes=["U888"],  # Must be dropped entirely!
-                        quote="",
-                        topic_tags=[],
                         base_global_importance=0.8,
                     ),
                 ]
@@ -247,8 +285,6 @@ async def test_extractor_filters_invalid_utterance_codes_and_reports_progress() 
                     fact_type="risk",
                     content="Ryzyko przekroczenia limitu VRAM.",
                     utterance_codes=["U003"],
-                    quote="Uwaga na limit VRAM.",
-                    topic_tags=["VRAM"],
                     base_global_importance=0.8,
                 )
             ]
@@ -267,17 +303,32 @@ async def test_extractor_filters_invalid_utterance_codes_and_reports_progress() 
         llm=llm,
         model="qwen3:4b",
         num_ctx=4096,
+        num_gpu=99,
         on_progress=on_progress,
     )
 
     assert len(facts) == 2
     assert facts[0].utterance_codes == ["U001"]
     assert facts[0].owner is None  # "N/A" normalized to None
-    assert facts[0].topic_tags == ["K8s", "deployment"]
+    assert facts[0].quote == "Migracja na K8s w piątek."  # Deterministic backfill from U001
+    assert facts[0].topic_tags == ["K8s"]  # Deterministic glossary match
     assert facts[0].scope == "base"
     assert facts[1].utterance_codes == ["U003"]
+    assert facts[1].quote == "Uwaga na limit VRAM."
+    assert facts[1].topic_tags == []
     assert progress_events == [(1, 2), (2, 2)]
     assert all("K8s = Kubernetes" in p for p in prompts_seen)
+    # KV-prefix cache ordering: static Domain glossary must precede dynamic Chunk header!
+    for prompt in prompts_seen:
+        assert prompt.index("Domain glossary:") < prompt.index("Chunk #")
+    # Verify num_gpu=99 forwarded cleanly to LLM client
+    assert all(entry["num_gpu"] == 99 for entry in llm.call_log if entry["method"] == "chat_json")
+
+    # Deterministic quote cleanly truncates very long utterances to <= 180 chars
+    long_utt = "Słowo " * 50
+    trunc_quote = build_deterministic_quote(["U001"], {"U001": ("Anna", long_utt)})
+    assert len(trunc_quote) <= 180
+    assert trunc_quote.endswith("…")
 
     # Empty chunk returns empty list without calling LLM
     empty_res = await extract_chunk_facts(
@@ -293,9 +344,16 @@ def test_extraction_json_schemas_require_all_properties() -> None:
     fact_schema = RawExtractedFact.model_json_schema()
     fact_props = set(fact_schema["properties"].keys())
     assert set(fact_schema["required"]) == fact_props
-    assert {"owner", "deadline", "utterance_codes", "quote", "topic_tags"}.issubset(
-        set(fact_schema["required"])
-    )
+    assert fact_props == {
+        "fact_type",
+        "content",
+        "utterance_codes",
+        "owner",
+        "deadline",
+        "base_global_importance",
+    }
+    assert "quote" not in fact_props
+    assert "topic_tags" not in fact_props
 
     resp_schema = ChunkExtractionResponse.model_json_schema()
     assert set(resp_schema["required"]) == set(resp_schema["properties"].keys())
@@ -348,9 +406,7 @@ async def test_action_item_owner_deadline_fallback_and_terse_fragment_expansion(
                     ),
                     owner=None,
                     deadline=None,
-                    topic_tags=["FinPay"],
                     utterance_codes=["U009"],
-                    quote="Wyślę do FinPay zaktualizowany harmonogram rolloutu do jutra do 12:00.",
                     base_global_importance=0.85,
                 ),
                 RawExtractedFact(
@@ -358,9 +414,7 @@ async def test_action_item_owner_deadline_fallback_and_terse_fragment_expansion(
                     content="Ustalić zastępstwo w zespole SRE.",
                     owner=None,
                     deadline=None,
-                    topic_tags=["SRE"],
                     utterance_codes=["U008"],
-                    quote="muszę do poniedziałku ustalić zastępstwo w zespole SRE",
                     base_global_importance=0.80,
                 ),
                 RawExtractedFact(
@@ -368,9 +422,7 @@ async def test_action_item_owner_deadline_fallback_and_terse_fragment_expansion(
                     content="800 req/s",
                     owner=None,
                     deadline=None,
-                    topic_tags=["PostgreSQL"],
                     utterance_codes=["U002"],
-                    quote="wykryliśmy wzrost opóźnień bazy PostgreSQL przy 800 req/s.",
                     base_global_importance=0.65,
                 ),
                 RawExtractedFact(
@@ -378,12 +430,7 @@ async def test_action_item_owner_deadline_fallback_and_terse_fragment_expansion(
                     content="180 tys. PLN rocznie",
                     owner=None,
                     deadline=None,
-                    topic_tags=["FinPay"],
                     utterance_codes=["U005"],
-                    quote=(
-                        "Jeśli dowieziemy BLIK 15 października, podpiszą aneks na "
-                        "180 tys. PLN rocznie."
-                    ),
                     base_global_importance=0.70,
                 ),
             ]
@@ -472,7 +519,7 @@ async def test_reducer_auto_merge_llm_merge_and_single_embed_batch() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reducer_medium_similarity_triggers_llm_merge() -> None:
+async def test_reducer_deterministic_default_and_opt_in_llm_merge() -> None:
     class _FixedEmbedMock(MockLLMClient):
         async def embed_batch(self, texts: list[str], *, model: str | None = None):
             self.embed_calls += 1
@@ -481,16 +528,6 @@ async def test_reducer_medium_similarity_triggers_llm_merge() -> None:
                 [1.0, 0.0],
                 [0.88, float(np.sqrt(1.0 - 0.88**2))],
             ]
-
-    llm = _FixedEmbedMock()
-    llm.register_handler(
-        MergedFactResponse,
-        lambda _msgs: MergedFactResponse(
-            content="Scalona decyzja o migracji bazy danych do PostgreSQL 16.",
-            topic_tags=["database"],
-            quote="Przechodzimy na PostgreSQL 16.",
-        ),
-    )
 
     f1 = ExtractedFact(
         id="f1",
@@ -507,6 +544,35 @@ async def test_reducer_medium_similarity_triggers_llm_merge() -> None:
         base_global_importance=0.88,
     )
 
+    # Default use_llm_merge=False merges deterministically without LLM calls!
+    llm_det = _FixedEmbedMock()
+    reduced_det, emb_det = await reduce_and_deduplicate_facts(
+        facts=[f1, f2],
+        llm=llm_det,
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        enable_embeddings=True,
+        sim_threshold=0.84,
+        auto_merge_threshold=0.93,
+    )
+    assert llm_det.embed_calls == 1
+    assert llm_det.chat_json_calls == 0
+    assert len(reduced_det) == 1
+    assert reduced_det[0].utterance_codes == ["U002", "U009"]
+    assert reduced_det[0].base_global_importance == pytest.approx(0.88)
+    assert reduced_det[0].id in emb_det
+
+    # Opt-in use_llm_merge=True calls LLM and forwards num_ctx and num_gpu
+    llm = _FixedEmbedMock()
+    llm.register_handler(
+        MergedFactResponse,
+        lambda _msgs: MergedFactResponse(
+            content="Scalona decyzja o migracji bazy danych do PostgreSQL 16.",
+            topic_tags=["database"],
+            quote="Przechodzimy na PostgreSQL 16.",
+        ),
+    )
+
     reduced, emb_map = await reduce_and_deduplicate_facts(
         facts=[f1, f2],
         llm=llm,
@@ -515,6 +581,9 @@ async def test_reducer_medium_similarity_triggers_llm_merge() -> None:
         enable_embeddings=True,
         sim_threshold=0.84,
         auto_merge_threshold=0.93,
+        use_llm_merge=True,
+        num_ctx=6144,
+        num_gpu=99,
     )
 
     assert llm.embed_calls == 1
@@ -524,6 +593,78 @@ async def test_reducer_medium_similarity_triggers_llm_merge() -> None:
     assert reduced[0].utterance_codes == ["U002", "U009"]
     assert reduced[0].base_global_importance == pytest.approx(0.88)
     assert reduced[0].id in emb_map
+    chat_entry = next(e for e in llm.call_log if e["method"] == "chat_json")
+    assert chat_entry["num_ctx"] == 6144
+    assert chat_entry["num_gpu"] == 99
+
+
+@pytest.mark.asyncio
+async def test_reducer_numeric_conflict_guard_prevents_false_merges() -> None:
+    class _HighSimMock(MockLLMClient):
+        async def embed_batch(self, texts: list[str], *, model: str | None = None):
+            self.embed_calls += 1
+            # Identical vectors (cosine = 1.0) to stress-test the numeric conflict guard!
+            return [[1.0, 0.0] for _ in texts]
+
+    sla_target = ExtractedFact(
+        id="m1",
+        fact_type="metric",
+        content="Docelowe SLA platformy wynosi 99.95%.",
+        utterance_codes=["U001"],
+        base_global_importance=0.85,
+    )
+    sla_actual = ExtractedFact(
+        id="m2",
+        fact_type="metric",
+        content="Rzeczywiste SLA platformy wyniosło 99.91%.",
+        utterance_codes=["U002"],
+        base_global_importance=0.85,
+    )
+    budget_a = ExtractedFact(
+        id="m3",
+        fact_type="metric",
+        content="Aneks na 180 tys. PLN rocznie.",
+        utterance_codes=["U003"],
+        base_global_importance=0.80,
+    )
+    budget_b = ExtractedFact(
+        id="m4",
+        fact_type="metric",
+        content="Budżet projektu wynosi 320 tys. PLN rocznie.",
+        utterance_codes=["U004"],
+        base_global_importance=0.80,
+    )
+    # Polish comma vs dot decimal should NOT falsely conflict
+    sla_comma = ExtractedFact(
+        id="m5",
+        fact_type="metric",
+        content="Docelowe SLA wynosi 99,95%.",
+        utterance_codes=["U005"],
+        base_global_importance=0.82,
+    )
+
+    assert has_numeric_conflict(sla_target, sla_actual) is True
+    assert has_numeric_conflict(budget_a, budget_b) is True
+    assert has_numeric_conflict(sla_target, sla_comma) is False
+
+    llm = _HighSimMock()
+    reduced, _ = await reduce_and_deduplicate_facts(
+        facts=[sla_target, sla_actual, budget_a, budget_b, sla_comma],
+        llm=llm,
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        enable_embeddings=True,
+        sim_threshold=0.84,
+        auto_merge_threshold=0.93,
+    )
+
+    # sla_target + sla_comma merge cleanly, while conflicting figures remain separate!
+    assert len(reduced) == 4
+    merged_sla = next(f for f in reduced if "99.95%" in f.content)
+    assert merged_sla.utterance_codes == ["U001", "U005"]
+    assert any("99.91%" in f.content for f in reduced)
+    assert any("180 tys." in f.content for f in reduced)
+    assert any("320 tys." in f.content for f in reduced)
 
 
 @pytest.mark.asyncio
@@ -626,8 +767,6 @@ async def test_role_deep_scan_selects_relevant_chunks_and_dedups_against_base() 
                     fact_type="decision",
                     content="Zatwierdzono udział w targach branżowych.",
                     utterance_codes=["U003"],
-                    quote="",
-                    topic_tags=[],
                     base_global_importance=0.8,
                 ),
                 # Invalid utterance code -> must be filtered out
@@ -635,17 +774,13 @@ async def test_role_deep_scan_selects_relevant_chunks_and_dedups_against_base() 
                     fact_type="risk",
                     content="Nieprawidłowy kod cytowania.",
                     utterance_codes=["U999"],
-                    quote="",
-                    topic_tags=[],
                     base_global_importance=0.6,
                 ),
                 # Genuine niche developer fact -> must be kept!
                 RawExtractedFact(
                     fact_type="risk",
                     content="Ukryty dług techniczny w kolejce wymaga refaktoru przed deploymentem.",
-                    topic_tags=["dług techniczny", "architektura"],
                     utterance_codes=["U003", "U004"],
-                    quote="Wymagania techniczne wymagają refaktoru kolejki.",
                     base_global_importance=0.65,
                 ),
             ]

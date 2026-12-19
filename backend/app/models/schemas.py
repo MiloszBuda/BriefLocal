@@ -201,6 +201,8 @@ class PipelineConfig(BaseModel):
     strict_verification: bool = False
     enable_llm_scoring: bool = True
     enable_embeddings: bool = True
+    fast_synthesis: bool = True
+    selective_llm_verification: bool = True
     force_reextract: bool = False
     mode: PipelineMode = "pipeline"
 

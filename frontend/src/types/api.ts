@@ -148,11 +148,15 @@ export interface PipelineConfig {
   enable_llm_scoring: boolean;
   enable_embeddings: boolean;
   force_reextract: boolean;
+  fast_synthesis?: boolean;
+  selective_llm_verification?: boolean;
   mode: GenerationMode;
 }
 
 export interface GenerateMinutesRequest extends PipelineConfig {
   role_profile_id: string;
+  fast_synthesis?: boolean;
+  selective_llm_verification?: boolean;
 }
 
 export interface GenerateJobResponse {

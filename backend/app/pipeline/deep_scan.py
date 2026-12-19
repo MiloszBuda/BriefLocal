@@ -14,10 +14,12 @@ from backend.app.models.schemas import Chunk, ExtractedFact, GlossaryTerm, RoleP
 from .extractor import (
     ChunkExtractionResponse,
     _expand_terse_fragment,
+    _format_code_range,
     _normalize_optional_str,
-    _normalize_tags,
+    build_deterministic_quote,
     extract_action_owner_and_deadline,
     format_glossary_for_prompt,
+    infer_glossary_topic_tags,
     parse_chunk_speakers_and_texts,
     sanitize_utterance_codes,
 )
@@ -125,6 +127,7 @@ async def run_role_deep_scan(
     embed_model: str,
     chat_model: str,
     num_ctx: int = 4096,
+    num_gpu: int | None = None,
     top_k: int = 4,
     enable_embeddings: bool = True,
 ) -> list[ExtractedFact]:
@@ -159,7 +162,6 @@ async def run_role_deep_scan(
         "- For any `action_item`, ALWAYS extract `owner` and `deadline` whenever stated (null only "
         "if absent).\n"
         "- Cite ONLY utterance codes verbatim from this chunk.\n"
-        "- Include a short verbatim `quote` proving the fact.\n"
         "- If nothing new and role-relevant is found, return an empty `facts` list.\n"
         "- Match the transcript language (PL, EN, or mixed Ponglish)."
     )
@@ -167,7 +169,7 @@ async def run_role_deep_scan(
     deep_facts: list[ExtractedFact] = []
     for chunk in selected_chunks:
         valid_codes = {code.upper() for code in chunk.utterance_codes}
-        codes_preview = ", ".join(chunk.utterance_codes)
+        codes_preview = _format_code_range(chunk.utterance_codes)
         chunk_speakers = parse_chunk_speakers_and_texts(chunk.text)
         user_prompt = (
             f"Target role: {role.name}\n"
@@ -187,6 +189,7 @@ async def run_role_deep_scan(
             ChunkExtractionResponse,
             temperature=0.1,
             num_ctx=num_ctx,
+            num_gpu=num_gpu,
             model=chat_model,
         )
 
@@ -197,15 +200,16 @@ async def run_role_deep_scan(
             codes = sanitize_utterance_codes(raw.utterance_codes, valid_codes)
             if not codes:
                 continue
-            quote = raw.quote.strip()
-            content = _expand_terse_fragment(raw_content, quote)
+            primary_entry = chunk_speakers.get(codes[0])
+            utt_text = primary_entry[1] if primary_entry else ""
+            quote = build_deterministic_quote(codes, chunk_speakers)
+            content = _expand_terse_fragment(raw_content, quote, utterance_text=utt_text)
             owner = _normalize_optional_str(raw.owner)
             deadline = _normalize_optional_str(raw.deadline)
             if raw.fact_type == "action_item" and (owner is None or deadline is None):
-                speaker_name: str | None = None
-                utt_text = ""
-                if len(codes) == 1 and codes[0] in chunk_speakers:
-                    speaker_name, utt_text = chunk_speakers[codes[0]]
+                speaker_name: str | None = (
+                    primary_entry[0] if len(codes) == 1 and primary_entry else None
+                )
                 inferred_owner, inferred_deadline = extract_action_owner_and_deadline(
                     content,
                     quote,
@@ -222,7 +226,7 @@ async def run_role_deep_scan(
                 content=content,
                 owner=owner,
                 deadline=deadline,
-                topic_tags=_normalize_tags(raw.topic_tags),
+                topic_tags=infer_glossary_topic_tags(content, glossary),
                 utterance_codes=codes,
                 quote=quote,
                 base_global_importance=max(0.0, min(1.0, float(raw.base_global_importance))),

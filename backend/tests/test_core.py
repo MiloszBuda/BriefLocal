@@ -44,6 +44,7 @@ from backend.app.models.schemas import (
     BulletItem,
     Chunk,
     ExtractedFact,
+    GenerateMinutesRequest,
     GlossaryTermCreate,
     GlossaryTermUpdate,
     MeetingDetail,
@@ -90,16 +91,32 @@ def test_settings_defaults_and_model_profiles(monkeypatch: pytest.MonkeyPatch) -
     # Required 3 model profiles
     assert MODEL_PROFILES["fast_4gb"].model_name == "qwen3:4b"
     assert MODEL_PROFILES["fast_4gb"].num_ctx == 4096
+    assert MODEL_PROFILES["fast_4gb"].num_gpu == 99
     assert (
         MODEL_PROFILES["polish_7b"].model_name
         == "hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M"
     )
     assert MODEL_PROFILES["polish_7b"].num_ctx == 4096
+    assert MODEL_PROFILES["polish_7b"].num_gpu is None
     assert MODEL_PROFILES["quality_8b"].model_name == "qwen3:8b"
     assert MODEL_PROFILES["quality_8b"].num_ctx == 6144
+    assert MODEL_PROFILES["quality_8b"].num_gpu is None
+
+    # Performance offload & keep_alive settings
+    assert settings.ollama_embed_num_gpu == 0
+    assert settings.ollama_chat_keep_alive == "15m"
+    assert settings.ollama_embed_keep_alive == "10m"
+    assert settings.use_llm_reduce_merge is False
+    assert settings.chunk_overlap_utterances == 1
 
     model_name, num_ctx, disable_think = settings.resolve_model("fast_4gb")
     assert (model_name, num_ctx, disable_think) == ("qwen3:4b", 4096, True)
+    assert settings.resolve_model_num_gpu("fast_4gb") == 99
+    assert settings.resolve_model_num_gpu("fast_4gb", "qwen3:4b") == 99
+    assert settings.resolve_model_num_gpu("fast_4gb", "qwen3:8b") is None
+    assert settings.resolve_model_num_gpu("fast_4gb", "custom-7b:latest") is None
+    assert settings.resolve_model_num_gpu("polish_7b") is None
+    assert settings.resolve_model_num_gpu("quality_8b") is None
 
     override_name, override_ctx, override_think = settings.resolve_model(
         "quality_8b", "bielik:latest"
@@ -222,6 +239,14 @@ def test_shared_pydantic_schemas_roundtrip() -> None:
     assert cfg.model_profile == "fast_4gb"
     assert cfg.mode == "pipeline"
     assert cfg.enable_deep_scan is False
+    assert cfg.enable_llm_scoring is True
+    assert cfg.enable_llm_verification is True
+    assert cfg.fast_synthesis is True
+    assert cfg.selective_llm_verification is True
+
+    req = GenerateMinutesRequest(role_profile_id="preset-pm")
+    assert req.fast_synthesis is True
+    assert req.selective_llm_verification is True
 
 
 # ---------------------------------------------------------------------------
@@ -806,3 +831,84 @@ async def test_ollama_client_raises_validation_and_connection_errors() -> None:
 
     # Ensure datetime sanity
     assert datetime.now(UTC).tzinfo is not None
+
+
+@pytest.mark.asyncio
+async def test_ollama_client_num_gpu_keep_alive_num_predict_and_counters() -> None:
+    calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else {}
+        calls.append({"path": request.url.path, "body": body})
+        if request.url.path == "/api/embed":
+            return httpx.Response(200, json={"embeddings": [[1.0, 0.0] for _ in body["input"]]})
+        if request.url.path == "/api/chat":
+            if body.get("format") is not None:
+                return httpx.Response(
+                    200,
+                    json={
+                        "message": {
+                            "role": "assistant",
+                            "content": (
+                                '{"summary": "OK", "utterance_codes": ["U001"], "score": 0.9}'
+                            ),
+                        }
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"message": {"role": "assistant", "content": "Short executive summary."}},
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = OllamaClient(
+            base_url="http://127.0.0.1:11434",
+            default_model="qwen3:4b",
+            default_num_gpu=99,
+            embed_num_gpu=0,
+            chat_keep_alive="15m",
+            embed_keep_alive="10m",
+            http_client=http_client,
+        )
+        assert (client.chat_json_calls, client.chat_text_calls, client.embed_calls) == (0, 0, 0)
+
+        # chat_json inherits default_num_gpu=99 and chat_keep_alive="15m"
+        await client.chat_json(
+            [{"role": "user", "content": "[U001] Test"}],
+            _SimpleFactList,
+            num_ctx=4096,
+        )
+        # chat_text with per-call num_predict=220 and num_gpu override=0
+        out = await client.chat_text(
+            [{"role": "user", "content": "Summarize briefly"}],
+            num_ctx=4096,
+            num_gpu=0,
+            num_predict=220,
+        )
+        assert out == "Short executive summary."
+
+        # embed_batch pins bge-m3 to CPU (num_gpu=0) with embed_keep_alive="10m"
+        embs = await client.embed_batch(["fakt pierwszy", "fakt drugi"])
+        assert len(embs) == 2
+        assert await client.embed_batch([]) == []
+
+        assert client.chat_json_calls == 1
+        assert client.chat_text_calls == 1
+        assert client.embed_calls == 1
+
+    chat_reqs = [c["body"] for c in calls if c["path"] == "/api/chat"]
+    embed_reqs = [c["body"] for c in calls if c["path"] == "/api/embed"]
+    assert len(chat_reqs) == 2
+    assert len(embed_reqs) == 1
+
+    assert chat_reqs[0]["keep_alive"] == "15m"
+    assert chat_reqs[0]["options"]["num_gpu"] == 99
+    assert chat_reqs[0]["options"]["num_predict"] == 2048
+
+    assert chat_reqs[1]["keep_alive"] == "15m"
+    assert chat_reqs[1]["options"]["num_gpu"] == 0
+    assert chat_reqs[1]["options"]["num_predict"] == 220
+
+    assert embed_reqs[0]["keep_alive"] == "10m"
+    assert embed_reqs[0]["options"] == {"num_gpu": 0}

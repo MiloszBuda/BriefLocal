@@ -60,6 +60,10 @@ class OllamaClient:
         default_embedding_model: str = DEFAULT_EMBEDDING_MODEL,
         default_num_ctx: int = MODEL_PROFILES["fast_4gb"].num_ctx,
         default_num_predict: int = 2048,
+        default_num_gpu: int | None = None,
+        embed_num_gpu: int | None = 0,
+        chat_keep_alive: str = "15m",
+        embed_keep_alive: str = "10m",
         timeout_sec: float = 300.0,
         stream_read_timeout_sec: float = 120.0,
         embed_timeout_sec: float = 120.0,
@@ -70,9 +74,16 @@ class OllamaClient:
         self.default_embedding_model = default_embedding_model
         self.default_num_ctx = default_num_ctx
         self.default_num_predict = default_num_predict
+        self.default_num_gpu = default_num_gpu
+        self.embed_num_gpu = embed_num_gpu
+        self.chat_keep_alive = chat_keep_alive
+        self.embed_keep_alive = embed_keep_alive
         self.timeout_sec = timeout_sec
         self.stream_read_timeout_sec = stream_read_timeout_sec
         self.embed_timeout_sec = embed_timeout_sec
+        self.chat_json_calls: int = 0
+        self.chat_text_calls: int = 0
+        self.embed_calls: int = 0
         self._external_client = http_client is not None
         self._client = http_client or httpx.AsyncClient(
             base_url=self.base_url,
@@ -154,17 +165,21 @@ class OllamaClient:
         num_ctx: int,
         json_schema: dict[str, Any] | None = None,
         think: bool | None = None,
+        num_gpu: int | None = None,
         num_predict: int | None = None,
     ) -> str:
         resolved_num_predict = (
             self.default_num_predict if num_predict is None else num_predict
         )
+        resolved_num_gpu = self.default_num_gpu if num_gpu is None else num_gpu
         options: dict[str, Any] = {
             "temperature": temperature,
             "num_ctx": num_ctx,
         }
         if resolved_num_predict > 0:
             options["num_predict"] = resolved_num_predict
+        if resolved_num_gpu is not None:
+            options["num_gpu"] = resolved_num_gpu
 
         payload: dict[str, Any] = {
             "model": model,
@@ -172,6 +187,8 @@ class OllamaClient:
             "stream": True,
             "options": options,
         }
+        if self.chat_keep_alive:
+            payload["keep_alive"] = self.chat_keep_alive
         if json_schema is not None:
             payload["format"] = json_schema
         if think is not None:
@@ -230,9 +247,12 @@ class OllamaClient:
         *,
         temperature: float = 0.1,
         num_ctx: int | None = None,
+        num_gpu: int | None = None,
+        num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
     ) -> T:
+        self.chat_json_calls += 1
         resolved_model = model or self.default_model
         resolved_ctx = num_ctx or self.default_num_ctx
         resolved_think = self._should_disable_thinking(resolved_model, think)
@@ -245,6 +265,8 @@ class OllamaClient:
             num_ctx=resolved_ctx,
             json_schema=schema,
             think=resolved_think,
+            num_gpu=num_gpu,
+            num_predict=num_predict,
         )
 
         last_error: Exception
@@ -282,6 +304,8 @@ class OllamaClient:
             num_ctx=resolved_ctx,
             json_schema=schema,
             think=resolved_think,
+            num_gpu=num_gpu,
+            num_predict=num_predict,
         )
         try:
             return self._parse_schema(repaired_content, schema_model)
@@ -303,9 +327,12 @@ class OllamaClient:
         *,
         temperature: float = 0.2,
         num_ctx: int | None = None,
+        num_gpu: int | None = None,
+        num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
     ) -> str:
+        self.chat_text_calls += 1
         resolved_model = model or self.default_model
         resolved_ctx = num_ctx or self.default_num_ctx
         resolved_think = self._should_disable_thinking(resolved_model, think)
@@ -316,6 +343,8 @@ class OllamaClient:
             num_ctx=resolved_ctx,
             json_schema=None,
             think=resolved_think,
+            num_gpu=num_gpu,
+            num_predict=num_predict,
         )
         return strip_thinking_tags(raw)
 
@@ -327,11 +356,17 @@ class OllamaClient:
     ) -> list[list[float]]:
         if not texts:
             return []
+        self.embed_calls += 1
         resolved_model = model or self.default_embedding_model
+        payload: dict[str, Any] = {"model": resolved_model, "input": texts}
+        if self.embed_keep_alive:
+            payload["keep_alive"] = self.embed_keep_alive
+        if self.embed_num_gpu is not None:
+            payload["options"] = {"num_gpu": self.embed_num_gpu}
         try:
             response = await self._client.post(
                 f"{self.base_url}/api/embed",
-                json={"model": resolved_model, "input": texts},
+                json=payload,
                 timeout=self.embed_timeout_sec,
             )
             response.raise_for_status()
