@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
-import { Check, Moon, RefreshCw, Server, Sun } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, Download, Loader2, Mic, Moon, RefreshCw, Server, Sun } from 'lucide-react';
+import { apiClient } from '../api/client';
 import { drawHalftonePattern } from '../components/HalftoneBackdrop';
 import {
   DARK_PALETTES,
@@ -8,8 +9,31 @@ import {
   type HalftonePalette,
   type LightPaletteId,
 } from '../themes/palettes';
-import type { HealthResponse, ModelsConfigResponse } from '../types/api';
+import type {
+  ASRProfileId,
+  ASRProfileInfo,
+  ASRStatusResponse,
+  HealthResponse,
+  ModelsConfigResponse,
+} from '../types/api';
 import { getShortModelLabel } from '../utils/format';
+
+const FALLBACK_ASR_PROFILES: ASRProfileInfo[] = [
+  {
+    id: 'small',
+    label: 'Whisper Small · Szybki',
+    model_name: 'small',
+    size_hint: '~500 MB',
+    downloaded: false,
+  },
+  {
+    id: 'large-v3-turbo',
+    label: 'Whisper Turbo · Dokładny',
+    model_name: 'large-v3-turbo',
+    size_hint: '~1.6 GB',
+    downloaded: false,
+  },
+];
 
 interface SettingsPageProps {
   darkMode: boolean;
@@ -22,6 +46,9 @@ interface SettingsPageProps {
   modelsConfig: ModelsConfigResponse | null;
   healthLoading: boolean;
   onRefreshHealth: () => void;
+  defaultAsrProfile: ASRProfileId;
+  onSelectDefaultAsrProfile: (profile: ASRProfileId) => void;
+  onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
   sidebarCollapsed: boolean;
 }
 
@@ -36,11 +63,100 @@ export function SettingsPage({
   modelsConfig,
   healthLoading,
   onRefreshHealth,
+  defaultAsrProfile,
+  onSelectDefaultAsrProfile,
+  onNotify,
   sidebarCollapsed,
 }: SettingsPageProps) {
   const installedList = health?.installed_models ?? modelsConfig?.installed_models ?? [];
   const installedSet = new Set(installedList);
   const ollamaOnline = Boolean(health?.ollama_reachable);
+
+  const [asrStatus, setAsrStatus] = useState<ASRStatusResponse | null>(null);
+  const [asrLoading, setAsrLoading] = useState(false);
+  const [requestingDownload, setRequestingDownload] = useState<ASRProfileId | null>(null);
+  const prevDownloadingRef = useRef<ASRProfileId | null>(null);
+
+  const refreshAsrStatus = useCallback(
+    async (silent = false) => {
+      if (!silent) setAsrLoading(true);
+      try {
+        const status = await apiClient.getAsrStatus();
+        const prevDownloading = prevDownloadingRef.current;
+        prevDownloadingRef.current = status.downloading_profile;
+        setAsrStatus(status);
+
+        if (prevDownloading && status.downloading_profile === null) {
+          if (status.download_error) {
+            onNotify(
+              'error',
+              'Pobieranie modelu Whisper nie powiodło się',
+              status.download_error,
+            );
+          } else {
+            const finishedProfile = status.profiles.find((p) => p.id === prevDownloading);
+            if (finishedProfile?.downloaded) {
+              onNotify(
+                'success',
+                `Pobrano model ${finishedProfile.label}`,
+                'Model jest zapisany w lokalnym cache i gotowy do pracy offline.',
+              );
+            }
+          }
+        }
+      } catch {
+        setAsrStatus((prev) => prev ?? null);
+      } finally {
+        if (!silent) setAsrLoading(false);
+      }
+    },
+    [onNotify],
+  );
+
+  useEffect(() => {
+    void refreshAsrStatus();
+  }, [refreshAsrStatus]);
+
+  // Poll cleanly only while a Whisper model download is in progress
+  useEffect(() => {
+    if (!asrStatus?.downloading_profile) return;
+    const timer = window.setInterval(() => {
+      void refreshAsrStatus(true);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [asrStatus?.downloading_profile, refreshAsrStatus]);
+
+  const handleDownloadAsrModel = async (profile: ASRProfileId) => {
+    setRequestingDownload(profile);
+    try {
+      const res = await apiClient.downloadAsrModel(profile);
+      if (res.downloaded) {
+        onNotify('info', 'Model jest już pobrany lokalnie');
+      } else {
+        prevDownloadingRef.current = profile;
+        onNotify(
+          'info',
+          'Rozpoczęto pobieranie modelu Whisper',
+          'Po zakończeniu transkrypcja audio będzie działać w 100% offline.',
+        );
+      }
+      await refreshAsrStatus(true);
+    } catch (err) {
+      onNotify(
+        'error',
+        'Nie udało się uruchomić pobierania modelu',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setRequestingDownload(null);
+    }
+  };
+
+  const asrProfiles =
+    asrStatus && asrStatus.profiles.length > 0 ? asrStatus.profiles : FALLBACK_ASR_PROFILES;
+  const activeDeviceLabel = asrStatus?.active_device
+    ? asrStatus.active_device.toUpperCase()
+    : '—';
 
   return (
     <div className="h-screen overflow-y-auto">
@@ -283,6 +399,207 @@ export function SettingsPage({
                 ))}
               </div>
             )}
+          </div>
+        </section>
+
+        {/* Section 3: Transkrypcja audio (Whisper) */}
+        <section className="editorial-card p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
+            <div className="flex items-center gap-2.5">
+              <Mic className="h-4 w-4 text-[var(--ink-secondary)]" />
+              <div>
+                <h3 className="text-sm font-semibold uppercase tracking-wider text-[var(--ink)]">
+                  Transkrypcja audio (Whisper)
+                </h3>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  Lokalny silnik faster-whisper dla plików audio i wideo (.mp3, .wav, .m4a, .mp4, .webm).
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void refreshAsrStatus()}
+              disabled={asrLoading}
+              className="btn-editorial-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium self-start sm:self-auto cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${asrLoading ? 'animate-spin' : ''}`} />
+              Odśwież
+            </button>
+          </div>
+
+          {/* Default ASR Profile Selector */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h4 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                Domyślny profil transkrypcji
+              </h4>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                Używany automatycznie przy przesyłaniu nagrań (można zmienić w oknie Opcje).
+              </p>
+            </div>
+
+            <div className="inline-flex rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] p-0.5 self-start sm:self-auto">
+              {(
+                [
+                  { id: 'small', label: 'Whisper Small · Szybki' },
+                  { id: 'large-v3-turbo', label: 'Whisper Turbo · Dokładny' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onSelectDefaultAsrProfile(opt.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-[3px] transition cursor-pointer ${
+                    defaultAsrProfile === opt.id
+                      ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)]'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* ASR Environment Summary Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                Status silnika
+              </p>
+              <p className="mt-1 text-sm font-semibold text-[var(--ink)]">
+                {asrStatus === null
+                  ? 'Sprawdzanie...'
+                  : asrStatus.available
+                    ? 'Dostępny'
+                    : 'Niedostępny'}
+              </p>
+            </div>
+
+            <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                Aktywne urządzenie
+              </p>
+              <p className="mt-1 font-mono text-xs font-medium text-[var(--ink)]">
+                {activeDeviceLabel}
+              </p>
+            </div>
+
+            <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                Katalog cache modeli
+              </p>
+              <p
+                className="mt-1 font-mono text-xs font-medium text-[var(--ink)] truncate"
+                title={asrStatus?.cache_dir ?? undefined}
+              >
+                {asrStatus?.cache_dir || '—'}
+              </p>
+            </div>
+          </div>
+
+          {asrStatus?.download_error && (
+            <div className="rounded-[4px] border border-rose-600/40 bg-rose-500/5 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300">
+              <span className="font-semibold">Błąd pobierania modelu: </span>
+              <span className="font-mono break-words">{asrStatus.download_error}</span>
+            </div>
+          )}
+
+          {/* Whisper Models Table */}
+          <div className="space-y-2">
+            <h4 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+              Lokalne modele Whisper
+            </h4>
+            <div className="overflow-x-auto border border-[var(--border-strong)] rounded-[4px]">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border-strong)] bg-[var(--surface-subtle)] font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                    <th className="py-2.5 px-3">Profil</th>
+                    <th className="py-2.5 px-3">Model</th>
+                    <th className="py-2.5 px-3">Rozmiar</th>
+                    <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-3 text-right">Akcja</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {asrProfiles.map((profile) => {
+                    const isDownloading =
+                      asrStatus?.downloading_profile === profile.id ||
+                      requestingDownload === profile.id;
+                    const anotherDownloading =
+                      (asrStatus?.downloading_profile !== null &&
+                        asrStatus?.downloading_profile !== undefined &&
+                        asrStatus.downloading_profile !== profile.id) ||
+                      (requestingDownload !== null && requestingDownload !== profile.id);
+
+                    return (
+                      <tr key={profile.id} className="bg-[var(--surface)]">
+                        <td className="py-2.5 px-3 font-medium text-[var(--ink)] whitespace-nowrap">
+                          {profile.label}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--ink-secondary)]">
+                          {profile.model_name}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--ink-muted)] whitespace-nowrap">
+                          {profile.size_hint}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          {isDownloading ? (
+                            <span
+                              className="inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider"
+                              style={{
+                                borderColor: 'var(--accent)',
+                                color: 'var(--accent)',
+                                backgroundColor: 'rgba(var(--accent-rgb), 0.08)',
+                              }}
+                            >
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              Pobieranie…
+                            </span>
+                          ) : (
+                            <span
+                              className={`inline-block rounded-[4px] border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
+                                profile.downloaded
+                                  ? 'border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--ink)]'
+                                  : 'border-amber-600/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                              }`}
+                            >
+                              {profile.downloaded ? 'Pobrany' : 'Niepobrany'}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          {profile.downloaded ? (
+                            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                              Gotowy offline
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void handleDownloadAsrModel(profile.id)}
+                              disabled={
+                                isDownloading ||
+                                anotherDownloading ||
+                                asrStatus?.available === false
+                              }
+                              className="btn-editorial-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                            >
+                              {isDownloading ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Download className="h-3 w-3" />
+                              )}
+                              Pobierz model
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </section>
       </div>

@@ -376,6 +376,8 @@ export function SplitViewWorkspace({
 
         <div className="min-h-0 min-w-0 flex-1 h-1/2 lg:h-full overflow-hidden">
           <TranscriptPane
+            meetingId={meeting.id}
+            meetingTitle={meeting.title}
             utterances={meeting.utterances}
             highlightedCodes={highlightedCodes}
             highlightTrigger={highlightTrigger}
@@ -383,6 +385,7 @@ export function SplitViewWorkspace({
             onSelectUtteranceCode={(code) => {
               setHighlightedCodes([code]);
             }}
+            onNotify={onNotify}
           />
         </div>
       </div>

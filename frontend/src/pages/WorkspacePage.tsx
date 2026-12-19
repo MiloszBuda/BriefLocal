@@ -5,6 +5,7 @@ import { SplitViewWorkspace } from '../components/SplitViewWorkspace';
 import { TranscriptPane } from '../components/TranscriptPane';
 import { UploadPanel, type UploadAndGenerateData } from '../components/UploadPanel';
 import type {
+  ASRProfileId,
   GenerateMinutesRequest,
   MeetingDetail,
   MinutesDocument,
@@ -19,6 +20,7 @@ interface WorkspacePageProps {
   roles: RoleProfile[];
   modelProfiles: ModelProfile[];
   ollamaReachable: boolean;
+  defaultAsrProfile: ASRProfileId;
   activeMeeting: MeetingDetail | null;
   activeRun: MinutesRunDetail | null;
   sidebarCollapsed: boolean;
@@ -31,6 +33,7 @@ export function WorkspacePage({
   roles,
   modelProfiles,
   ollamaReachable,
+  defaultAsrProfile,
   activeMeeting,
   activeRun,
   sidebarCollapsed,
@@ -43,7 +46,11 @@ export function WorkspacePage({
 
   // Active job / SSE progress state
   const [jobState, setJobState] = useState<{
-    meeting: MeetingDetail;
+    meeting: MeetingDetail | null;
+    meetingTitle: string;
+    isAudio: boolean;
+    asrLabel?: string;
+    audioUploadData?: UploadAndGenerateData;
     request: GenerateMinutesRequest;
     roleName: string;
     modelLabel: string;
@@ -74,6 +81,8 @@ export function WorkspacePage({
 
     setJobState({
       meeting,
+      meetingTitle: meeting.title,
+      isAudio: false,
       request: genConfig,
       roleName: roleObj?.name ?? genConfig.role_profile_id,
       modelLabel: shortModel,
@@ -99,7 +108,7 @@ export function WorkspacePage({
           if (ev.status === 'completed' && ev.run_id) {
             try {
               const [freshMeeting, runDetail] = await Promise.all([
-                apiClient.getMeeting(meeting.id),
+                apiClient.getMeeting(ev.meeting_id || meeting.id),
                 apiClient.getRun(ev.run_id),
               ]);
               setJobState(null);
@@ -137,7 +146,110 @@ export function WorkspacePage({
     }
   };
 
+  const startAudioGenerationJob = async (data: UploadAndGenerateData) => {
+    if (!data.file) return;
+    sseUnsubRef.current?.();
+
+    const genConfig = data.generateConfig;
+    const roleObj = roles.find((r) => r.id === genConfig.role_profile_id);
+    const shortModel = getShortModelLabelById(
+      genConfig.model_profile || genConfig.model_name,
+      modelProfiles,
+    );
+    const asrLabel =
+      data.asrProfile === 'large-v3-turbo' ? 'Whisper Turbo' : 'Whisper Small';
+
+    setJobState({
+      meeting: null,
+      meetingTitle: data.title,
+      isAudio: true,
+      asrLabel,
+      audioUploadData: data,
+      request: genConfig,
+      roleName: roleObj?.name ?? genConfig.role_profile_id,
+      modelLabel: shortModel,
+      startedAt: Date.now(),
+      event: {
+        stage: 'transcribing',
+        message: 'Przesyłanie pliku i uruchamianie transkrypcji audio...',
+        current: 0,
+        total: 0,
+        percent: 2,
+        status: 'running',
+      },
+      error: null,
+    });
+
+    try {
+      const { job_id } = await apiClient.createMeetingFromAudio({
+        file: data.file,
+        title: data.title,
+        adhocGlossary: data.adhocGlossary,
+        asrProfile: data.asrProfile,
+        generateConfig: genConfig,
+      });
+
+      sseUnsubRef.current = apiClient.subscribeJobEvents(job_id, {
+        onEvent: async (ev) => {
+          setJobState((prev) => (prev ? { ...prev, event: ev, error: ev.error ?? null } : prev));
+
+          if (ev.status === 'completed' && ev.run_id) {
+            try {
+              let freshMeeting: MeetingDetail;
+              let runDetail: MinutesRunDetail;
+
+              if (ev.meeting_id) {
+                [freshMeeting, runDetail] = await Promise.all([
+                  apiClient.getMeeting(ev.meeting_id),
+                  apiClient.getRun(ev.run_id),
+                ]);
+              } else {
+                runDetail = await apiClient.getRun(ev.run_id);
+                freshMeeting = await apiClient.getMeeting(runDetail.meeting_id);
+              }
+
+              setJobState(null);
+              onUpdateActive(freshMeeting, runDetail);
+              onNotify(
+                'success',
+                'Wygenerowano transkrypcję i streszczenie',
+                `Rola: ${runDetail.role_name}`,
+              );
+            } catch (fetchErr) {
+              setJobState((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      error:
+                        fetchErr instanceof Error
+                          ? fetchErr.message
+                          : 'Nie udało się pobrać gotowego streszczenia.',
+                    }
+                  : prev,
+              );
+            }
+          } else if (ev.status === 'failed') {
+            onNotify('error', 'Przetwarzanie audio nie powiodło się', ev.error ?? undefined);
+          }
+        },
+        onError: (err) => {
+          setJobState((prev) => (prev ? { ...prev, error: err.message } : prev));
+        },
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Nie udało się przesłać pliku audio/wideo.';
+      setJobState((prev) => (prev ? { ...prev, error: msg } : prev));
+      onNotify('error', 'Błąd przesyłania pliku audio', msg);
+    }
+  };
+
   const handleUploadAndGenerate = async (data: UploadAndGenerateData) => {
+    if (data.mode === 'file' && data.isAudio && data.file) {
+      await startAudioGenerationJob(data);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const uploadedMeeting = await apiClient.uploadMeeting({
@@ -234,9 +346,11 @@ export function WorkspacePage({
     return (
       <div className="h-screen overflow-y-auto">
         <ProgressPanel
-          meetingTitle={jobState.meeting.title}
+          meetingTitle={jobState.meetingTitle}
           roleName={jobState.roleName}
           modelLabel={jobState.modelLabel}
+          asrLabel={jobState.asrLabel}
+          includeTranscription={jobState.isAudio}
           event={jobState.event}
           startedAt={jobState.startedAt}
           errorMessage={jobState.error}
@@ -245,7 +359,13 @@ export function WorkspacePage({
             sseUnsubRef.current?.();
             setJobState(null);
           }}
-          onRetry={() => startGenerationJob(jobState.meeting, jobState.request)}
+          onRetry={() => {
+            if (jobState.isAudio && jobState.audioUploadData) {
+              void startAudioGenerationJob(jobState.audioUploadData);
+            } else if (jobState.meeting) {
+              void startGenerationJob(jobState.meeting, jobState.request);
+            }
+          }}
         />
       </div>
     );
@@ -314,10 +434,13 @@ export function WorkspacePage({
         </div>
         <div className="lg:col-span-6 min-h-0 h-full overflow-hidden">
           <TranscriptPane
+            meetingId={activeMeeting.id}
+            meetingTitle={activeMeeting.title}
             utterances={activeMeeting.utterances}
             highlightedCodes={[]}
             highlightTrigger={0}
             onClearHighlight={() => {}}
+            onNotify={onNotify}
           />
         </div>
       </div>
@@ -333,6 +456,7 @@ export function WorkspacePage({
         ollamaReachable={ollamaReachable}
         submitting={submitting}
         sidebarCollapsed={sidebarCollapsed}
+        defaultAsrProfile={defaultAsrProfile}
         onOpenSettings={onOpenSettings}
         onSubmit={handleUploadAndGenerate}
       />

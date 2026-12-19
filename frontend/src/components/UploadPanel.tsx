@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  FileAudio,
   FileText,
   FileUp,
   Plus,
@@ -12,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ASRProfileId,
   AdhocGlossaryEntry,
   GenerateMinutesRequest,
   ModelProfile,
@@ -19,6 +21,51 @@ import type {
   RoleProfile,
 } from '../types/api';
 import { getShortModelLabel } from '../utils/format';
+
+export const ASR_PROFILE_STORAGE_KEY = 'brieflocal-asr-profile';
+
+const AUDIO_VIDEO_EXTENSIONS = new Set([
+  'mp3',
+  'wav',
+  'm4a',
+  'mp4',
+  'webm',
+  'ogg',
+  'flac',
+]);
+
+const ACCEPTED_FILE_EXTENSIONS =
+  '.txt,.vtt,.srt,.docx,.mp3,.wav,.m4a,.mp4,.webm,.ogg,.flac';
+
+export function isAudioFile(file: File | null): boolean {
+  if (!file) return false;
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  if (AUDIO_VIDEO_EXTENSIONS.has(ext)) return true;
+  return file.type.startsWith('audio/') || file.type.startsWith('video/');
+}
+
+export function getStoredAsrProfile(): ASRProfileId {
+  try {
+    const saved = localStorage.getItem(ASR_PROFILE_STORAGE_KEY);
+    if (saved === 'small' || saved === 'large-v3-turbo') {
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'small';
+}
+
+function getAsrShortLabel(profile: ASRProfileId): string {
+  return profile === 'large-v3-turbo' ? 'Whisper Turbo' : 'Whisper Small';
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
 
 const FALLBACK_MODEL_PROFILES: ModelProfile[] = [
   {
@@ -104,6 +151,8 @@ export interface UploadAndGenerateData {
   file: File | null;
   text: string;
   title: string;
+  isAudio: boolean;
+  asrProfile: ASRProfileId;
   adhocGlossary: AdhocGlossaryEntry[];
   generateConfig: GenerateMinutesRequest;
 }
@@ -114,6 +163,7 @@ interface UploadPanelProps {
   ollamaReachable: boolean;
   submitting: boolean;
   sidebarCollapsed: boolean;
+  defaultAsrProfile?: ASRProfileId;
   onOpenSettings: () => void;
   onSubmit: (data: UploadAndGenerateData) => void;
 }
@@ -124,9 +174,11 @@ export function UploadPanel({
   ollamaReachable,
   submitting,
   sidebarCollapsed,
+  defaultAsrProfile,
   onOpenSettings,
   onSubmit,
 }: UploadPanelProps) {
+  const resolvedDefaultAsr = defaultAsrProfile ?? getStoredAsrProfile();
   const [inputMode, setInputMode] = useState<'file' | 'paste'>('file');
   const [file, setFile] = useState<File | null>(null);
   const [text, setText] = useState('');
@@ -139,9 +191,14 @@ export function UploadPanel({
   // Options popup state
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>('auto');
+  const [asrProfile, setAsrProfile] = useState<ASRProfileId>(resolvedDefaultAsr);
   const [enableDeepScan, setEnableDeepScan] = useState(false);
   const [enableLlmVerification, setEnableLlmVerification] = useState(true);
   const [strictVerification, setStrictVerification] = useState(false);
+
+  useEffect(() => {
+    setAsrProfile(resolvedDefaultAsr);
+  }, [resolvedDefaultAsr]);
 
   // Ad-hoc glossary inside options popup
   const [showGlossary, setShowGlossary] = useState(false);
@@ -158,10 +215,12 @@ export function UploadPanel({
 
   const profiles = modelProfiles.length > 0 ? modelProfiles : FALLBACK_MODEL_PROFILES;
   const effectiveRoleId = roleId || roles[0]?.id || 'preset-pm';
+  const selectedIsAudio = inputMode === 'file' && isAudioFile(file);
 
   const nonDefaultCount = useMemo(() => {
     let count = 0;
     if (outputLanguage !== 'auto') count++;
+    if (asrProfile !== resolvedDefaultAsr) count++;
     if (enableDeepScan) count++;
     if (!enableLlmVerification) count++;
     if (strictVerification) count++;
@@ -174,6 +233,8 @@ export function UploadPanel({
     return count;
   }, [
     outputLanguage,
+    asrProfile,
+    resolvedDefaultAsr,
     enableDeepScan,
     enableLlmVerification,
     strictVerification,
@@ -188,7 +249,10 @@ export function UploadPanel({
     if (!picked) return;
     setFile(picked);
     if (!title.trim()) {
-      const stripped = picked.name.replace(/\.(txt|vtt|srt|docx)$/i, '');
+      const stripped = picked.name.replace(
+        /\.(txt|vtt|srt|docx|mp3|wav|m4a|mp4|webm|ogg|flac)$/i,
+        '',
+      );
       setTitle(stripped);
     }
   };
@@ -247,6 +311,8 @@ export function UploadPanel({
       file,
       text,
       title: title.trim() || file?.name.replace(/\.[^.]+$/, '') || 'Nowe spotkanie',
+      isAudio: inputMode === 'file' && isAudioFile(file),
+      asrProfile,
       adhocGlossary,
       generateConfig: {
         role_profile_id: effectiveRoleId,
@@ -372,25 +438,36 @@ export function UploadPanel({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".txt,.vtt,.srt,.docx"
+                  accept={ACCEPTED_FILE_EXTENSIONS}
                   onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
                   className="hidden"
                 />
-                <Upload className="h-5 w-5 text-[var(--ink-secondary)] mb-3" />
+                {selectedIsAudio ? (
+                  <FileAudio className="h-5 w-5 text-[var(--ink-secondary)] mb-3" />
+                ) : (
+                  <Upload className="h-5 w-5 text-[var(--ink-secondary)] mb-3" />
+                )}
                 {file ? (
-                  <div className="space-y-1">
-                    <p className="text-sm font-semibold text-[var(--ink)]">{file.name}</p>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-center gap-2 flex-wrap">
+                      <p className="text-sm font-semibold text-[var(--ink)]">{file.name}</p>
+                      {selectedIsAudio && (
+                        <span className="rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                          Audio · {getAsrShortLabel(asrProfile)}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-[var(--ink-muted)]">
-                      {(file.size / 1024).toFixed(1)} KB · Kliknij lub upuść inny plik, aby zmienić
+                      {formatFileSize(file.size)} · Kliknij lub upuść inny plik, aby zmienić
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <p className="text-sm font-medium text-[var(--ink)]">
-                      Upuść plik transkrypcji lub kliknij, aby wybrać
+                      Upuść plik transkrypcji lub nagrania audio/wideo, albo kliknij, aby wybrać
                     </p>
                     <p className="font-mono text-[11px] text-[var(--ink-muted)]">
-                      .txt · .vtt · .srt · .docx
+                      .txt · .vtt · .srt · .docx · .mp3 · .wav · .m4a · .mp4 · .webm · .ogg · .flac
                     </p>
                   </div>
                 )}
@@ -534,6 +611,52 @@ export function UploadPanel({
                     </button>
                   ))}
                 </div>
+              </div>
+
+              {/* 1b. Audio Transcription Model (Whisper) */}
+              <div className="pt-4 border-t border-[var(--border-subtle)]">
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-2">
+                  Model transkrypcji audio
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      {
+                        id: 'small',
+                        label: 'Whisper Small · Szybki',
+                        hint: '~500 MB · szybki PL/EN',
+                      },
+                      {
+                        id: 'large-v3-turbo',
+                        label: 'Whisper Turbo · Dokładny',
+                        hint: '~1.6 GB · wysoka dokładność',
+                      },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAsrProfile(opt.id)}
+                      className={`rounded-[4px] border px-3 py-2 text-left transition cursor-pointer ${
+                        asrProfile === opt.id
+                          ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)] border-[var(--cta-bg)]'
+                          : 'bg-[var(--surface)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
+                      }`}
+                    >
+                      <p className="text-xs font-medium">{opt.label}</p>
+                      <p
+                        className={`mt-0.5 font-mono text-[10px] ${
+                          asrProfile === opt.id ? 'opacity-80' : 'text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        {opt.hint}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">
+                  Stosowany lokalnie dla plików audio/wideo przed ekstrakcją faktów.
+                </p>
               </div>
 
               {/* 2. Analysis Mode */}

@@ -3,6 +3,7 @@ import { apiClient } from './api/client';
 import { HalftoneBackdrop } from './components/HalftoneBackdrop';
 import { Sidebar, type NavTab } from './components/Sidebar';
 import { ToastContainer, type ToastMessage } from './components/Toast';
+import { ASR_PROFILE_STORAGE_KEY, getStoredAsrProfile } from './components/UploadPanel';
 import { GlossaryPage } from './pages/GlossaryPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { RolesPage } from './pages/RolesPage';
@@ -19,6 +20,7 @@ import {
   type LightPaletteId,
 } from './themes/palettes';
 import type {
+  ASRProfileId,
   HealthResponse,
   MeetingDetail,
   MinutesRunDetail,
@@ -160,6 +162,10 @@ export function App() {
     }
   });
 
+  const [defaultAsrProfile, setDefaultAsrProfile] = useState<ASRProfileId>(() =>
+    getStoredAsrProfile(),
+  );
+
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [modelsConfig, setModelsConfig] = useState<ModelsConfigResponse | null>(null);
@@ -192,6 +198,14 @@ export function App() {
       // ignore storage errors
     }
   }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ASR_PROFILE_STORAGE_KEY, defaultAsrProfile);
+    } catch {
+      // ignore storage errors
+    }
+  }, [defaultAsrProfile]);
 
   const notify = useCallback(
     (type: ToastMessage['type'], title: string, description?: string) => {
@@ -312,6 +326,7 @@ export function App() {
             roles={roles}
             modelProfiles={modelsConfig?.profiles ?? []}
             ollamaReachable={health === null ? true : Boolean(health.ollama_reachable)}
+            defaultAsrProfile={defaultAsrProfile}
             activeMeeting={activeMeeting}
             activeRun={activeRun}
             sidebarCollapsed={sidebarCollapsed}
@@ -358,6 +373,9 @@ export function App() {
             modelsConfig={modelsConfig}
             healthLoading={healthLoading}
             onRefreshHealth={() => void refreshSystemStatus()}
+            defaultAsrProfile={defaultAsrProfile}
+            onSelectDefaultAsrProfile={setDefaultAsrProfile}
+            onNotify={notify}
             sidebarCollapsed={sidebarCollapsed}
           />
         )}

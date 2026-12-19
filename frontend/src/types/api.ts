@@ -12,7 +12,7 @@ export type VerificationStatus =
   | 'unsupported'
   | 'unverified';
 
-export type SourceFormat = 'txt' | 'vtt' | 'srt' | 'docx' | 'paste';
+export type SourceFormat = 'txt' | 'vtt' | 'srt' | 'docx' | 'paste' | 'audio';
 export type DetectedLanguage = 'pl' | 'en' | 'mixed';
 export type OutputLanguage = 'auto' | 'pl' | 'en';
 export type DetailLevel = 'low' | 'medium' | 'high';
@@ -167,7 +167,35 @@ export interface ProgressEvent {
   percent: number;
   status: 'running' | 'completed' | 'failed';
   run_id?: string | null;
+  meeting_id?: string | null;
   error?: string | null;
+}
+
+export type ASRProfileId = 'small' | 'large-v3-turbo';
+
+export interface ASRProfileInfo {
+  id: ASRProfileId;
+  label: string;
+  model_name: string;
+  size_hint: string;
+  downloaded: boolean;
+  description?: string;
+}
+
+export interface ASRStatusResponse {
+  available: boolean;
+  active_device: string;
+  default_profile: ASRProfileId;
+  cache_dir: string;
+  profiles: ASRProfileInfo[];
+  downloading_profile: ASRProfileId | null;
+  download_error: string | null;
+}
+
+export interface ASRDownloadResponse {
+  status: string;
+  profile: ASRProfileId;
+  downloaded: boolean;
 }
 
 export interface MinutesRunSummary {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Filter, Search, X } from 'lucide-react';
+import { Download, Filter, Loader2, Search, X } from 'lucide-react';
+import { apiClient } from '../api/client';
 import type { Utterance } from '../types/api';
 import {
   formatCitationLabel,
@@ -8,23 +9,57 @@ import {
 } from '../utils/format';
 
 interface TranscriptPaneProps {
+  meetingId?: string;
+  meetingTitle?: string;
   utterances: Utterance[];
   highlightedCodes: string[];
   highlightTrigger: number;
   onClearHighlight: () => void;
   onSelectUtteranceCode?: (code: string) => void;
+  onNotify?: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
 export function TranscriptPane({
+  meetingId,
+  meetingTitle,
   utterances,
   highlightedCodes,
   highlightTrigger,
   onClearHighlight,
   onSelectUtteranceCode,
+  onNotify,
 }: TranscriptPaneProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [speakerFilter, setSpeakerFilter] = useState<string>('ALL');
+  const [exportingFormat, setExportingFormat] = useState<'txt' | 'vtt' | null>(null);
   const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  const handleExportTranscript = async (format: 'txt' | 'vtt') => {
+    if (!meetingId || exportingFormat !== null) return;
+    setExportingFormat(format);
+    const safeSlug = (meetingTitle ?? '')
+      .toLowerCase()
+      .replace(/[^a-z0-9ąćęłńóśźż]+/gi, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+
+    try {
+      await apiClient.exportTranscript(
+        meetingId,
+        format,
+        safeSlug ? `${safeSlug}-transkrypcja` : undefined,
+      );
+      onNotify?.('success', `Pobrano transkrypcję .${format.toUpperCase()}`);
+    } catch (err) {
+      onNotify?.(
+        'error',
+        `Błąd eksportu transkrypcji .${format}`,
+        err instanceof Error ? err.message : 'Nie udało się pobrać pliku.',
+      );
+    } finally {
+      setExportingFormat(null);
+    }
+  };
 
   const highlightedSet = useMemo(() => new Set(highlightedCodes), [highlightedCodes]);
 
@@ -100,16 +135,51 @@ export function TranscriptPane({
             </span>
           </div>
 
-          {highlightedCodes.length > 0 && (
-            <button
-              type="button"
-              onClick={onClearHighlight}
-              className="citation-chip inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[10px] font-semibold cursor-pointer"
-            >
-              <span>{highlightedLabel}</span>
-              <X className="h-3 w-3" />
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {highlightedCodes.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearHighlight}
+                className="citation-chip inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[10px] font-semibold cursor-pointer"
+              >
+                <span>{highlightedLabel}</span>
+                <X className="h-3 w-3" />
+              </button>
+            )}
+
+            {meetingId && utterances.length > 0 && (
+              <div className="inline-flex items-center rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface)] overflow-hidden divide-x divide-[var(--border-strong)]">
+                <button
+                  type="button"
+                  onClick={() => void handleExportTranscript('txt')}
+                  disabled={exportingFormat !== null}
+                  title="Pobierz transkrypcję jako .txt"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)] disabled:opacity-45 transition cursor-pointer"
+                >
+                  {exportingFormat === 'txt' ? (
+                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                  ) : (
+                    <Download className="h-2.5 w-2.5" />
+                  )}
+                  <span>.txt</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExportTranscript('vtt')}
+                  disabled={exportingFormat !== null}
+                  title="Pobierz transkrypcję z timestampami jako WebVTT (.vtt)"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)] disabled:opacity-45 transition cursor-pointer"
+                >
+                  {exportingFormat === 'vtt' ? (
+                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                  ) : (
+                    <Download className="h-2.5 w-2.5" />
+                  )}
+                  <span>.vtt</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-2">

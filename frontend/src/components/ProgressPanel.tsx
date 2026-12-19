@@ -9,6 +9,12 @@ interface StageDef {
   aliases: string[];
 }
 
+const TRANSCRIPTION_STAGE: StageDef = {
+  key: 'transcribing',
+  label: 'Transkrypcja audio',
+  aliases: ['transcrib', 'asr', 'whisper', 'audio'],
+};
+
 const PIPELINE_STAGES: StageDef[] = [
   { key: 'parsing', label: 'Analiza', aliases: ['parse', 'parsing', 'preprocess', 'init'] },
   { key: 'chunking', label: 'Podział', aliases: ['chunk', 'chunking'] },
@@ -27,9 +33,9 @@ const PIPELINE_STAGES: StageDef[] = [
   },
 ];
 
-function resolveStageIndex(stage: string): number {
+function resolveStageIndex(stage: string, stages: StageDef[]): number {
   const normalized = stage.toLowerCase().trim();
-  const idx = PIPELINE_STAGES.findIndex(
+  const idx = stages.findIndex(
     (s) => s.key === normalized || s.aliases.some((a) => normalized.includes(a)),
   );
   return idx >= 0 ? idx : 0;
@@ -39,6 +45,8 @@ interface ProgressPanelProps {
   meetingTitle: string;
   roleName: string;
   modelLabel?: string;
+  asrLabel?: string;
+  includeTranscription?: boolean;
   event: ProgressEvent | null;
   startedAt: number;
   errorMessage?: string | null;
@@ -51,6 +59,8 @@ export function ProgressPanel({
   meetingTitle,
   roleName,
   modelLabel,
+  asrLabel,
+  includeTranscription = false,
   event,
   startedAt,
   errorMessage,
@@ -62,6 +72,13 @@ export function ProgressPanel({
 
   const isFailed = Boolean(errorMessage) || event?.status === 'failed';
   const isCompleted = event?.status === 'completed';
+  const isTranscribingStage = event?.stage?.toLowerCase().includes('transcrib') ?? false;
+  const showTranscription = includeTranscription || isTranscribingStage;
+
+  const stages = useMemo(
+    () => (showTranscription ? [TRANSCRIPTION_STAGE, ...PIPELINE_STAGES] : PIPELINE_STAGES),
+    [showTranscription],
+  );
 
   useEffect(() => {
     if (isFailed || isCompleted) return;
@@ -74,10 +91,10 @@ export function ProgressPanel({
   }, [startedAt, isFailed, isCompleted]);
 
   const currentStageIdx = useMemo(() => {
-    if (isCompleted) return PIPELINE_STAGES.length - 1;
+    if (isCompleted) return stages.length - 1;
     if (!event?.stage) return 0;
-    return resolveStageIndex(event.stage);
-  }, [event?.stage, isCompleted]);
+    return resolveStageIndex(event.stage, stages);
+  }, [event?.stage, isCompleted, stages]);
 
   const percent = useMemo(() => {
     if (isCompleted) return 100;
@@ -109,6 +126,12 @@ export function ProgressPanel({
                   <span>{modelLabel}</span>
                 </>
               )}
+              {asrLabel && (
+                <>
+                  <span className="text-[var(--ink-muted)]">·</span>
+                  <span>{asrLabel}</span>
+                </>
+              )}
             </p>
           </div>
 
@@ -131,8 +154,12 @@ export function ProgressPanel({
 
         <div className="p-6 space-y-6">
           {/* Stage Stepper */}
-          <div className="grid grid-cols-7 gap-1.5">
-            {PIPELINE_STAGES.map((st, idx) => {
+          <div
+            className={`grid gap-1.5 ${
+              showTranscription ? 'grid-cols-4 sm:grid-cols-8' : 'grid-cols-7'
+            }`}
+          >
+            {stages.map((st, idx) => {
               const done = isCompleted || idx < currentStageIdx;
               const active = !isCompleted && !isFailed && idx === currentStageIdx;
               const failedHere = isFailed && idx === currentStageIdx;
@@ -201,7 +228,7 @@ export function ProgressPanel({
                 {event?.message || 'Inicjalizacja zadania...'}
               </span>
               <div className="flex items-center gap-2 font-mono text-[11px] text-[var(--ink-secondary)]">
-                {event && event.total > 0 && (
+                {event && event.total > 0 && !isTranscribingStage && (
                   <span>
                     {event.current}/{event.total}
                   </span>
@@ -260,8 +287,9 @@ export function ProgressPanel({
 
           {!isFailed && (
             <p className="text-xs text-[var(--ink-muted)]">
-              Wyekstrahowane fakty są zapisywane lokalnie — przełączanie ról dla tego spotkania
-              będzie znacznie szybsze.
+              {showTranscription
+                ? 'Transkrypcja i wyekstrahowane fakty są zapisywane lokalnie — przełączanie ról dla tego spotkania nie powtarza transkrypcji audio.'
+                : 'Wyekstrahowane fakty są zapisywane lokalnie — przełączanie ról dla tego spotkania będzie znacznie szybsze.'}
             </p>
           )}
         </div>

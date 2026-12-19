@@ -1,4 +1,7 @@
 import type {
+  ASRDownloadResponse,
+  ASRProfileId,
+  ASRStatusResponse,
   AdhocGlossaryEntry,
   GenerateJobResponse,
   GenerateMinutesRequest,
@@ -16,6 +19,82 @@ import type {
   RoleProfilePayload,
 } from '../types/api';
 
+interface TauriInternals {
+  invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+}
+
+let cachedApiBaseUrl: string | null = null;
+let apiBaseUrlPromise: Promise<string> | null = null;
+
+export function isTauriDesktop(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+/**
+ * Resolves the API base URL once:
+ * - In Tauri v2 desktop mode, invokes `get_backend_url` (e.g. `http://127.0.0.1:54321`)
+ *   and returns `${url}/api`.
+ * - In regular web / Vite dev mode, returns `'/api'`.
+ */
+export function getApiBaseUrl(): Promise<string> {
+  if (cachedApiBaseUrl !== null) {
+    return Promise.resolve(cachedApiBaseUrl);
+  }
+  if (!apiBaseUrlPromise) {
+    apiBaseUrlPromise = (async () => {
+      if (isTauriDesktop()) {
+        try {
+          const internals = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals })
+            .__TAURI_INTERNALS__;
+          if (internals && typeof internals.invoke === 'function') {
+            const backendOrigin = await internals.invoke<string>('get_backend_url');
+            if (typeof backendOrigin === 'string' && backendOrigin.trim().length > 0) {
+              const trimmed = backendOrigin.trim().replace(/\/+$/, '');
+              cachedApiBaseUrl = trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
+              return cachedApiBaseUrl;
+            }
+          }
+        } catch {
+          // Fall back cleanly to relative '/api' if Tauri invoke is unavailable
+        }
+      }
+      cachedApiBaseUrl = '/api';
+      return cachedApiBaseUrl;
+    })();
+  }
+  return apiBaseUrlPromise;
+}
+
+async function resolveApiPath(path: string): Promise<string> {
+  const base = await getApiBaseUrl();
+  const suffix = path.startsWith('/api/')
+    ? path.slice(4)
+    : path === '/api'
+      ? ''
+      : path.startsWith('/')
+        ? path
+        : `/${path}`;
+  return `${base}${suffix}`;
+}
+
+async function triggerBlobDownload(response: Response, fallbackFilename: string): Promise<void> {
+  const blob = await response.blob();
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const filenameMatch = disposition.match(/filename\*?=(?:UTF-8''|"?)([^";\n]+)/i);
+  const filename = filenameMatch
+    ? decodeURIComponent(filenameMatch[1].replace(/"/g, ''))
+    : fallbackFilename;
+
+  const blobUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = blobUrl;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(blobUrl);
+}
+
 export class ApiError extends Error {
   status: number;
   detail: string;
@@ -29,7 +108,8 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const url = await resolveApiPath(path);
+  const response = await fetch(url, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
@@ -78,6 +158,18 @@ export const apiClient = {
 
   getModelsConfig(): Promise<ModelsConfigResponse> {
     return request<ModelsConfigResponse>('/api/config/models');
+  },
+
+  // Local ASR (Whisper)
+  getAsrStatus(): Promise<ASRStatusResponse> {
+    return request<ASRStatusResponse>('/api/asr/status');
+  },
+
+  downloadAsrModel(profile: ASRProfileId): Promise<ASRDownloadResponse> {
+    return request<ASRDownloadResponse>('/api/asr/download', {
+      method: 'POST',
+      body: JSON.stringify({ profile }),
+    });
   },
 
   // Roles CRUD
@@ -175,6 +267,31 @@ export const apiClient = {
     });
   },
 
+  createMeetingFromAudio(params: {
+    file: File;
+    title?: string;
+    adhocGlossary?: AdhocGlossaryEntry[];
+    asrProfile: ASRProfileId;
+    generateConfig: GenerateMinutesRequest;
+  }): Promise<GenerateJobResponse> {
+    const formData = new FormData();
+    formData.append('file', params.file);
+    if (params.title && params.title.trim()) {
+      formData.append('title', params.title.trim());
+    }
+    const cleanGlossary = (params.adhocGlossary ?? []).filter(
+      (entry) => entry.term.trim().length > 0 && entry.expansion.trim().length > 0,
+    );
+    formData.append('adhoc_glossary', JSON.stringify(cleanGlossary));
+    formData.append('asr_profile', params.asrProfile);
+    formData.append('config_json', JSON.stringify(params.generateConfig));
+
+    return request<GenerateJobResponse>('/api/meetings/from-audio', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+
   // Generation & SSE
   generateMinutes(
     meetingId: string,
@@ -196,50 +313,65 @@ export const apiClient = {
       onError?: (err: Error) => void;
     },
   ): () => void {
-    const url = `/api/jobs/${encodeURIComponent(jobId)}/events`;
-    const eventSource = new EventSource(url);
+    let eventSource: EventSource | null = null;
     let closedByTerminalState = false;
+    let unsubscribed = false;
 
-    const handlePayload = (rawData: string) => {
-      try {
-        const parsed = JSON.parse(rawData) as ProgressEvent;
-        handlers.onEvent(parsed);
-        if (parsed.status === 'completed' || parsed.status === 'failed') {
-          closedByTerminalState = true;
-          eventSource.close();
+    const connect = (baseUrl: string) => {
+      if (unsubscribed) return;
+      const url = `${baseUrl}/jobs/${encodeURIComponent(jobId)}/events`;
+      const es = new EventSource(url);
+      eventSource = es;
+
+      const handlePayload = (rawData: string) => {
+        if (unsubscribed) return;
+        try {
+          const parsed = JSON.parse(rawData) as ProgressEvent;
+          handlers.onEvent(parsed);
+          if (parsed.status === 'completed' || parsed.status === 'failed') {
+            closedByTerminalState = true;
+            es.close();
+          }
+        } catch {
+          // Ignore non-JSON heartbeat pings
         }
-      } catch {
-        // Ignore non-JSON heartbeat pings
-      }
+      };
+
+      es.onmessage = (ev) => {
+        handlePayload(ev.data);
+      };
+
+      // Also listen for named events in case backend emits `event: progress` / `done` / `error`
+      es.addEventListener('progress', (ev) => {
+        handlePayload((ev as MessageEvent).data);
+      });
+      es.addEventListener('completed', (ev) => {
+        handlePayload((ev as MessageEvent).data);
+      });
+      es.addEventListener('failed', (ev) => {
+        handlePayload((ev as MessageEvent).data);
+      });
+
+      es.onerror = () => {
+        if (!closedByTerminalState && !unsubscribed) {
+          es.close();
+          handlers.onError?.(
+            new Error('Połączenie strumienia postępu (SSE) zostało przerwane.'),
+          );
+        }
+      };
     };
 
-    eventSource.onmessage = (ev) => {
-      handlePayload(ev.data);
-    };
-
-    // Also listen for named events in case backend emits `event: progress` / `done` / `error`
-    eventSource.addEventListener('progress', (ev) => {
-      handlePayload((ev as MessageEvent).data);
-    });
-    eventSource.addEventListener('completed', (ev) => {
-      handlePayload((ev as MessageEvent).data);
-    });
-    eventSource.addEventListener('failed', (ev) => {
-      handlePayload((ev as MessageEvent).data);
-    });
-
-    eventSource.onerror = () => {
-      if (!closedByTerminalState) {
-        eventSource.close();
-        handlers.onError?.(
-          new Error('Połączenie strumienia postępu (SSE) zostało przerwane.'),
-        );
-      }
-    };
+    if (cachedApiBaseUrl !== null) {
+      connect(cachedApiBaseUrl);
+    } else {
+      void getApiBaseUrl().then(connect);
+    }
 
     return () => {
+      unsubscribed = true;
       closedByTerminalState = true;
-      eventSource.close();
+      eventSource?.close();
     };
   },
 
@@ -283,7 +415,8 @@ export const apiClient = {
       format,
       use_edited: String(useEdited),
     }).toString();
-    return `/api/runs/${encodeURIComponent(runId)}/export?${qs}`;
+    const base = cachedApiBaseUrl ?? '/api';
+    return `${base}/runs/${encodeURIComponent(runId)}/export?${qs}`;
   },
 
   async downloadExport(
@@ -292,26 +425,42 @@ export const apiClient = {
     useEdited = true,
     fallbackFilename?: string,
   ): Promise<void> {
-    const url = this.getExportUrl(runId, format, useEdited);
+    const qs = new URLSearchParams({
+      format,
+      use_edited: String(useEdited),
+    }).toString();
+    const url = await resolveApiPath(`/api/runs/${encodeURIComponent(runId)}/export?${qs}`);
     const response = await fetch(url);
     if (!response.ok) {
       throw new ApiError(response.status, `Eksport nie powiódł się (HTTP ${response.status})`);
     }
 
-    const blob = await response.blob();
-    const disposition = response.headers.get('Content-Disposition') ?? '';
-    const filenameMatch = disposition.match(/filename\*?=(?:UTF-8''|"?)([^";\n]+)/i);
-    const filename = filenameMatch
-      ? decodeURIComponent(filenameMatch[1].replace(/"/g, ''))
-      : `${fallbackFilename || `minutes-${runId.slice(0, 8)}`}.${format}`;
+    await triggerBlobDownload(
+      response,
+      `${fallbackFilename || `minutes-${runId.slice(0, 8)}`}.${format}`,
+    );
+  },
 
-    const blobUrl = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = blobUrl;
-    anchor.download = filename;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(blobUrl);
+  async exportTranscript(
+    meetingId: string,
+    format: 'txt' | 'vtt',
+    fallbackFilename?: string,
+  ): Promise<void> {
+    const qs = new URLSearchParams({ format }).toString();
+    const url = await resolveApiPath(
+      `/api/meetings/${encodeURIComponent(meetingId)}/transcript/export?${qs}`,
+    );
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new ApiError(
+        response.status,
+        `Eksport transkrypcji nie powiódł się (HTTP ${response.status})`,
+      );
+    }
+
+    await triggerBlobDownload(
+      response,
+      `${fallbackFilename || `transcript-${meetingId.slice(0, 8)}`}.${format}`,
+    );
   },
 };
