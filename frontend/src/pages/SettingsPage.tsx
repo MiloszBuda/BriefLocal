@@ -44,10 +44,10 @@ export function SettingsPage({
 
   return (
     <div className="h-screen overflow-y-auto">
-      <div className={`max-w-4xl mx-auto py-9 px-6 space-y-8 ${sidebarCollapsed ? 'pl-16' : ''}`}>
+      <div className={`page-shell py-9 space-y-8 ${sidebarCollapsed ? 'pt-14' : ''}`}>
         {/* Page Header */}
         <header className="border-b border-[var(--border-strong)] pb-4">
-          <p className="font-mono text-[11px] uppercase tracking-widest text-[var(--ink-muted)]">
+          <p className="font-mono text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-secondary)]">
             Konfiguracja
           </p>
           <h2 className="mt-1 text-2xl font-semibold tracking-tight text-[var(--ink)]">
@@ -68,11 +68,11 @@ export function SettingsPage({
             </div>
 
             {/* Light / Dark segmented switcher */}
-            <div className="inline-flex rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] p-0.5 self-start sm:self-auto">
+            <div className="inline-flex rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] p-0.5 self-start sm:self-auto">
               <button
                 type="button"
                 onClick={() => onSetDarkMode(false)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[1px] transition cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[3px] transition cursor-pointer ${
                   !darkMode
                     ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)]'
                     : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'
@@ -84,7 +84,7 @@ export function SettingsPage({
               <button
                 type="button"
                 onClick={() => onSetDarkMode(true)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[1px] transition cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[3px] transition cursor-pointer ${
                   darkMode
                     ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)]'
                     : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'
@@ -175,7 +175,7 @@ export function SettingsPage({
 
           {/* Connection Summary Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+            <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
                 Status połączenia
               </p>
@@ -184,7 +184,7 @@ export function SettingsPage({
               </p>
             </div>
 
-            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+            <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
                 Adres lokalny
               </p>
@@ -193,7 +193,7 @@ export function SettingsPage({
               </p>
             </div>
 
-            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+            <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
                 Domyślny model LLM
               </p>
@@ -202,7 +202,7 @@ export function SettingsPage({
               </p>
             </div>
 
-            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+            <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
                 Model embeddingów
               </p>
@@ -218,7 +218,7 @@ export function SettingsPage({
               <h4 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
                 Skonfigurowane profile
               </h4>
-              <div className="overflow-x-auto border border-[var(--border-strong)] rounded-[2px]">
+              <div className="overflow-x-auto border border-[var(--border-strong)] rounded-[4px]">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-[var(--border-strong)] bg-[var(--surface-subtle)] font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
@@ -242,7 +242,7 @@ export function SettingsPage({
                           </td>
                           <td className="py-2.5 px-3 text-right whitespace-nowrap">
                             <span
-                              className={`inline-block rounded-[2px] border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
+                              className={`inline-block rounded-[4px] border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
                                 isPresent
                                   ? 'border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--ink)]'
                                   : 'border-amber-600/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
@@ -266,7 +266,7 @@ export function SettingsPage({
               Zainstalowane modele w Ollamie ({installedList.length})
             </h4>
             {installedList.length === 0 ? (
-              <p className="rounded-[2px] border border-dashed border-[var(--border-strong)] px-3.5 py-3 text-xs text-[var(--ink-muted)]">
+              <p className="rounded-[4px] border border-dashed border-[var(--border-strong)] px-3.5 py-3 text-xs text-[var(--ink-muted)]">
                 {ollamaOnline
                   ? 'Brak wykrytych modeli lokalnych. Pobierz model poleceniem ollama pull.'
                   : 'Nie wykryto uruchomionej usługi Ollama pod adresem 127.0.0.1:11434.'}
@@ -276,7 +276,7 @@ export function SettingsPage({
                 {installedList.map((modelName) => (
                   <span
                     key={modelName}
-                    className="rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 font-mono text-[11px] text-[var(--ink)] break-all"
+                    className="rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 font-mono text-[11px] text-[var(--ink)] break-all"
                   >
                     {modelName}
                   </span>
@@ -299,34 +299,52 @@ interface PaletteCardProps {
 
 function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProps) {
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
+  const blurredPreviewCanvasRef = useRef<HTMLCanvasElement>(null);
   const isLight = palette.mode === 'light';
-  const cardSurface = isLight ? '#FFFEFB' : '#1A1A1F';
-  const cardBorder = isLight ? 'rgba(26,24,22,0.16)' : 'rgba(255,255,255,0.16)';
+  const cardSurface = isLight ? '#FFFFFF' : '#1A1A1F';
+  const cardBorder = isLight ? 'rgba(26,24,22,0.12)' : 'rgba(255,255,255,0.12)';
+  const dividerColor = isLight ? 'rgba(26,24,22,0.22)' : 'rgba(255,255,255,0.18)';
+  const pillFill = isLight ? 'rgba(255,255,255,0.78)' : 'rgba(16,16,21,0.72)';
   const cardText = isLight ? '#161514' : '#F4F3F0';
 
   useEffect(() => {
-    const canvas = previewCanvasRef.current;
-    if (!canvas) return;
     const width = 220;
     const height = 84;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.floor(width * dpr);
-    canvas.height = Math.floor(height * dpr);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawHalftonePattern(ctx, width, height, palette, {
-      spacing: 5.5,
-      minRadius: 0.35,
-      maxRadius: 2.35,
-    });
+    const drawOpts = {
+      spacing: 3.8,
+      minRadius: 0.22,
+      maxRadius: 1.35,
+    };
+
+    const canvas = previewCanvasRef.current;
+    if (canvas) {
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawHalftonePattern(ctx, width, height, palette, drawOpts);
+      }
+    }
+
+    const blurCanvas = blurredPreviewCanvasRef.current;
+    if (blurCanvas) {
+      blurCanvas.width = width;
+      blurCanvas.height = height;
+      const bctx = blurCanvas.getContext('2d');
+      if (bctx) {
+        bctx.setTransform(1, 0, 0, 1, 0, 0);
+        drawHalftonePattern(bctx, width, height, palette, drawOpts);
+      }
+    }
   }, [palette]);
 
   return (
     <button
       type="button"
       onClick={onSelect}
-      className="group text-left rounded-[2px] border bg-[var(--surface)] overflow-hidden transition cursor-pointer focus:outline-none"
+      className="group text-left rounded-[4px] border bg-[var(--surface)] overflow-hidden transition cursor-pointer focus:outline-none"
       style={{
         borderColor: activeNow
           ? 'var(--accent)'
@@ -347,43 +365,62 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
           className="absolute inset-0 w-full h-full block pointer-events-none"
         />
         <div className="absolute inset-0 flex">
-          {/* Left: crisp sidebar strip revealing sharp halftone dots */}
+          {/* Left: crisp sidebar strip revealing sharp fine halftone dots + frosted mini pills */}
           <div
-            className="w-[32%] h-full border-r p-2 flex flex-col justify-between"
+            className="w-[32%] h-full border-r p-1.5 flex flex-col justify-between"
             style={{
-              background: palette.sidebarScrim,
-              borderColor: cardBorder,
+              background: 'transparent',
+              borderColor: dividerColor,
             }}
           >
             <div className="space-y-1">
               <div
-                className="h-1.5 w-3/4 rounded-[1px]"
-                style={{ backgroundColor: cardText, opacity: 0.85 }}
-              />
+                className="h-2.5 w-full rounded-[2px] px-1 flex items-center"
+                style={{ backgroundColor: pillFill, border: `1px solid ${cardBorder}` }}
+              >
+                <span
+                  className="block h-1 w-3/4 rounded-[1px]"
+                  style={{ backgroundColor: cardText, opacity: 0.85 }}
+                />
+              </div>
               <div
-                className="h-1 w-1/2 rounded-[1px]"
-                style={{ backgroundColor: cardText, opacity: 0.35 }}
-              />
+                className="h-2 w-full rounded-[2px] px-1 flex items-center"
+                style={{ backgroundColor: pillFill, border: `1px solid ${cardBorder}` }}
+              >
+                <span
+                  className="block h-0.5 w-1/2 rounded-[1px]"
+                  style={{ backgroundColor: cardText, opacity: 0.45 }}
+                />
+              </div>
             </div>
             <div
-              className="h-1.5 w-2/3 rounded-[1px]"
+              className="h-2 w-full rounded-[2px]"
               style={{
                 backgroundColor: cardSurface,
+                border: `1px solid ${cardBorder}`,
                 borderLeft: `2px solid ${palette.accent}`,
               }}
             />
           </div>
 
-          {/* Right: softly veiled workspace + opaque matte card */}
-          <div
-            className="flex-1 h-full p-2.5 flex items-center justify-center"
-            style={{
-              backgroundColor: palette.canvasVeil,
-              backdropFilter: 'blur(3px) saturate(0.8)',
-            }}
-          >
+          {/* Right: strongly blurred continuous workspace + opaque matte card */}
+          <div className="relative flex-1 h-full overflow-hidden p-2.5 flex items-center justify-center">
+            <canvas
+              ref={blurredPreviewCanvasRef}
+              aria-hidden="true"
+              className="absolute top-0 bottom-0 h-full block pointer-events-none"
+              style={{
+                left: '-47%',
+                width: '147%',
+                filter: 'blur(6px) saturate(0.72)',
+              }}
+            />
             <div
-              className="w-full h-full rounded-[2px] p-2 flex flex-col justify-between"
+              className="absolute inset-0 pointer-events-none"
+              style={{ backgroundColor: palette.canvasVeil }}
+            />
+            <div
+              className="relative z-10 w-full h-full rounded-[3px] p-2 flex flex-col justify-between"
               style={{
                 backgroundColor: cardSurface,
                 border: `1px solid ${cardBorder}`,
@@ -416,7 +453,7 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
         {/* Active check corner badge */}
         {selected && (
           <span
-            className="absolute top-1.5 right-1.5 h-4 w-4 rounded-[2px] flex items-center justify-center"
+            className="absolute top-1.5 right-1.5 z-20 h-4 w-4 rounded-[3px] flex items-center justify-center"
             style={{
               backgroundColor: activeNow ? palette.accent : cardText,
               color: activeNow ? (isLight ? '#FFFFFF' : '#151518') : cardSurface,

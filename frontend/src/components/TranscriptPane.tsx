@@ -182,7 +182,7 @@ export function TranscriptPane({
                   }
                 }}
                 onClick={() => onSelectUtteranceCode?.(u.utterance_code)}
-                className={`rounded-[2px] border p-3 transition-all duration-150 cursor-pointer ${
+                className={`rounded-[4px] border p-3 transition-all duration-150 cursor-pointer ${
                   isHighlighted
                     ? 'citation-highlight-pulse'
                     : 'border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)]/40'
@@ -200,7 +200,7 @@ export function TranscriptPane({
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <div className="flex items-center gap-2 min-w-0">
                     <span
-                      className={`h-5 w-5 rounded-[2px] flex items-center justify-center font-mono text-[10px] font-semibold shrink-0 border ${colors.bg} ${colors.text} ${colors.border}`}
+                      className={`h-5 w-5 rounded-[4px] flex items-center justify-center font-mono text-[10px] font-semibold shrink-0 border ${colors.bg} ${colors.text} ${colors.border}`}
                     >
                       {getSpeakerInitials(u.speaker)}
                     </span>
@@ -211,7 +211,7 @@ export function TranscriptPane({
                   <span
                     className={`font-mono text-[10px] shrink-0 ${
                       isHighlighted
-                        ? 'rounded-[2px] px-1.5 py-0.5 font-semibold'
+                        ? 'rounded-[4px] px-1.5 py-0.5 font-semibold'
                         : 'text-[var(--ink-muted)]'
                     }`}
                     style={

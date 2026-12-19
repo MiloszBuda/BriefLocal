@@ -34,7 +34,7 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
         return (
           <div
             key={toast.id}
-            className="editorial-card pointer-events-auto flex items-start gap-2.5 px-3.5 py-3 shadow-lg"
+            className="editorial-card pointer-events-auto flex items-start gap-2.5 px-3.5 py-3"
             style={{ borderLeftWidth: '3px', borderLeftColor: leftColor }}
           >
             <Icon

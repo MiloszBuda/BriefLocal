@@ -283,7 +283,7 @@ export function MinutesPane({
                   <div
                     key={item.id}
                     onClick={() => !editMode && codes.length > 0 && onClickCitations(codes)}
-                    className={`py-3 px-2 -mx-2 rounded-[2px] transition ${
+                    className={`py-3 px-2 -mx-2 rounded-[4px] transition ${
                       editMode
                         ? ''
                         : isSelected
@@ -507,7 +507,7 @@ function BulletSection({
               <div
                 key={bullet.id}
                 onClick={() => !editMode && codes.length > 0 && onClickCitations(codes)}
-                className={`py-3 px-2.5 -mx-2.5 rounded-[2px] transition ${
+                className={`py-3 px-2.5 -mx-2.5 rounded-[4px] transition ${
                   editMode
                     ? ''
                     : isSelected
@@ -585,7 +585,7 @@ function getBulletCodes(bullet: BulletItem): string[] {
 function DeepScanTag() {
   return (
     <span
-      className="rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--ink-secondary)]"
+      className="rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--ink-secondary)]"
       title="Wykryte przez głębokie wyszukiwanie pod rolę"
     >
       Deep Scan
@@ -617,7 +617,7 @@ function DiscreetVerificationWarning({
   return (
     <span
       title={tooltip}
-      className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] font-medium shrink-0 ${
+      className={`inline-flex items-center gap-1 rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] font-medium shrink-0 ${
         isUnsupported
           ? 'border-rose-600/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
           : 'border-amber-600/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
@@ -712,7 +712,7 @@ function BulletMetaFooter({
               e.stopPropagation();
               onToggleScore();
             }}
-            className="rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)] hover:text-[var(--ink)] transition cursor-pointer"
+            className="rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)] hover:text-[var(--ink)] transition cursor-pointer"
             title="Rozwiń szczegóły oceny"
           >
             G: {formatScore(bullet.global_importance)} · R: {formatScore(bullet.role_relevance)}
@@ -722,7 +722,7 @@ function BulletMetaFooter({
 
       {/* Expandable Score Breakdown (when Szczegóły ON & clicked) OR warning verification note */}
       {((showDetails && scoreOpen) || hasWarningNote) && (
-        <div className="rounded-[2px] bg-[var(--surface-subtle)] border border-[var(--border-subtle)] p-2.5 text-[11px] space-y-2">
+        <div className="rounded-[4px] bg-[var(--surface-subtle)] border border-[var(--border-subtle)] p-2.5 text-[11px] space-y-2">
           {showDetails && scoreOpen && (
             <div className="grid grid-cols-2 gap-3">
               <div>

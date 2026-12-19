@@ -36,6 +36,7 @@ export const STORAGE_KEYS = {
   lightPalette: 'brieflocal-palette-light',
   darkPalette: 'brieflocal-palette-dark',
   sidebarCollapsed: 'brieflocal-sidebar-collapsed',
+  splitRatio: 'brieflocal-split-ratio',
 } as const;
 
 export const LIGHT_PALETTES: HalftonePalette[] = [
@@ -44,52 +45,48 @@ export const LIGHT_PALETTES: HalftonePalette[] = [
     mode: 'light',
     name: 'Morela i Czerwień',
     subtitle: 'Jasny krem morelowy i cynober',
-    base: '#FDF8EE',
-    dotColor: '#D9382E',
+    base: '#FFFDF8',
+    dotColor: '#DC4238',
     accent: '#C43026',
     accentRgb: '196, 48, 38',
-    sidebarScrim:
-      'linear-gradient(180deg, rgba(253, 248, 238, 0.78) 0%, rgba(253, 248, 238, 0.44) 48%, rgba(253, 248, 238, 0.72) 100%)',
-    canvasVeil: 'rgba(253, 248, 238, 0.65)',
+    sidebarScrim: 'transparent',
+    canvasVeil: 'rgba(255, 253, 248, 0.56)',
   },
   {
     id: 'silver-crimson',
     mode: 'light',
     name: 'Szary i Malinowy',
     subtitle: 'Chłodny srebrny i koralowa malina',
-    base: '#E8EAEE',
+    base: '#ECEEF2',
     dotColor: '#F43F6E',
     accent: '#E11D48',
     accentRgb: '225, 29, 72',
-    sidebarScrim:
-      'linear-gradient(180deg, rgba(232, 234, 238, 0.78) 0%, rgba(232, 234, 238, 0.44) 48%, rgba(232, 234, 238, 0.72) 100%)',
-    canvasVeil: 'rgba(232, 234, 238, 0.64)',
+    sidebarScrim: 'transparent',
+    canvasVeil: 'rgba(236, 238, 242, 0.56)',
   },
   {
     id: 'ice-teal',
     mode: 'light',
     name: 'Lód i Morski',
     subtitle: 'Chłodny błękit lodowy i głęboki morski',
-    base: '#EDF6F6',
+    base: '#F0F8F8',
     dotColor: '#1F5E66',
     accent: '#1A535C',
     accentRgb: '26, 83, 92',
-    sidebarScrim:
-      'linear-gradient(180deg, rgba(237, 246, 246, 0.78) 0%, rgba(237, 246, 246, 0.44) 48%, rgba(237, 246, 246, 0.72) 100%)',
-    canvasVeil: 'rgba(237, 246, 246, 0.65)',
+    sidebarScrim: 'transparent',
+    canvasVeil: 'rgba(240, 248, 248, 0.56)',
   },
   {
     id: 'sand-olive',
     mode: 'light',
     name: 'Piasek i Oliwka',
     subtitle: 'Jasny piasek i wyraźna oliwka',
-    base: '#F7F5E8',
+    base: '#FAF8EE',
     dotColor: '#5C7428',
     accent: '#4D6222',
     accentRgb: '77, 98, 34',
-    sidebarScrim:
-      'linear-gradient(180deg, rgba(247, 245, 232, 0.78) 0%, rgba(247, 245, 232, 0.44) 48%, rgba(247, 245, 232, 0.72) 100%)',
-    canvasVeil: 'rgba(247, 245, 232, 0.65)',
+    sidebarScrim: 'transparent',
+    canvasVeil: 'rgba(250, 248, 238, 0.56)',
   },
 ];
 
@@ -103,9 +100,8 @@ export const DARK_PALETTES: HalftonePalette[] = [
     dotColor: '#9D5CE6',
     accent: '#A78BFA',
     accentRgb: '167, 139, 250',
-    sidebarScrim:
-      'linear-gradient(180deg, rgba(23, 23, 28, 0.74) 0%, rgba(23, 23, 28, 0.42) 48%, rgba(23, 23, 28, 0.70) 100%)',
-    canvasVeil: 'rgba(23, 23, 28, 0.66)',
+    sidebarScrim: 'transparent',
+    canvasVeil: 'rgba(23, 23, 28, 0.56)',
   },
   {
     id: 'navy-cobalt',
@@ -116,9 +112,8 @@ export const DARK_PALETTES: HalftonePalette[] = [
     dotColor: '#4E80EE',
     accent: '#60A5FA',
     accentRgb: '96, 165, 250',
-    sidebarScrim:
-      'linear-gradient(180deg, rgba(21, 25, 43, 0.74) 0%, rgba(21, 25, 43, 0.42) 48%, rgba(21, 25, 43, 0.70) 100%)',
-    canvasVeil: 'rgba(21, 25, 43, 0.66)',
+    sidebarScrim: 'transparent',
+    canvasVeil: 'rgba(21, 25, 43, 0.56)',
   },
   {
     id: 'anthracite-red',
@@ -129,9 +124,8 @@ export const DARK_PALETTES: HalftonePalette[] = [
     dotColor: '#DF4A3A',
     accent: '#F06454',
     accentRgb: '240, 100, 84',
-    sidebarScrim:
-      'linear-gradient(180deg, rgba(24, 23, 24, 0.74) 0%, rgba(24, 23, 24, 0.42) 48%, rgba(24, 23, 24, 0.70) 100%)',
-    canvasVeil: 'rgba(24, 23, 24, 0.66)',
+    sidebarScrim: 'transparent',
+    canvasVeil: 'rgba(24, 23, 24, 0.56)',
   },
   {
     id: 'graphite-mono',
@@ -142,9 +136,8 @@ export const DARK_PALETTES: HalftonePalette[] = [
     dotColor: '#52525B',
     accent: '#D4D4D8',
     accentRgb: '212, 212, 216',
-    sidebarScrim:
-      'linear-gradient(180deg, rgba(20, 20, 23, 0.68) 0%, rgba(20, 20, 23, 0.36) 48%, rgba(20, 20, 23, 0.64) 100%)',
-    canvasVeil: 'rgba(20, 20, 23, 0.64)',
+    sidebarScrim: 'transparent',
+    canvasVeil: 'rgba(20, 20, 23, 0.56)',
   },
 ];
 

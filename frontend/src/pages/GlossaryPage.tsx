@@ -143,9 +143,9 @@ export function GlossaryPage({ onNotify, sidebarCollapsed }: GlossaryPageProps) 
 
   return (
     <div className="h-screen overflow-y-auto">
-      <div className={`max-w-6xl mx-auto py-9 px-6 space-y-6 ${sidebarCollapsed ? 'pl-16' : ''}`}>
+      <div className={`page-shell py-9 space-y-6 ${sidebarCollapsed ? 'pt-14' : ''}`}>
         <header className="border-b border-[var(--border-strong)] pb-4">
-          <p className="font-mono text-[11px] uppercase tracking-widest text-[var(--ink-muted)]">
+          <p className="font-mono text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-secondary)]">
             Kontekst domenowy
           </p>
           <h2 className="mt-1 text-2xl font-semibold tracking-tight text-[var(--ink)]">
@@ -291,7 +291,7 @@ export function GlossaryPage({ onNotify, sidebarCollapsed }: GlossaryPageProps) 
                           <span className="font-mono text-sm font-semibold text-[var(--ink)]">
                             {item.term}
                           </span>
-                          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+                          <span className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
                             {CATEGORY_LABELS[item.category] ?? item.category}
                           </span>
                         </div>

@@ -290,8 +290,8 @@ export function App() {
 
   return (
     <div className="relative min-h-screen flex text-[var(--ink)]">
-      {/* Shared viewport-anchored continuous crisp halftone dot gradient layer */}
-      <HalftoneBackdrop palette={activePalette} />
+      {/* Shared viewport-anchored continuous halftone backdrop: crisp on sidebar, strongly blurred on main */}
+      <HalftoneBackdrop palette={activePalette} sidebarWidthPx={sidebarCollapsed ? 0 : 240} />
 
       <Sidebar
         activeTab={activeTab}

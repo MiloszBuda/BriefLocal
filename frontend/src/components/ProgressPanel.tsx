@@ -86,12 +86,12 @@ export function ProgressPanel({
   }, [event, isCompleted]);
 
   return (
-    <div className={`max-w-3xl mx-auto py-12 px-6 ${sidebarCollapsed ? 'pl-16' : ''}`}>
+    <div className={`page-shell py-12 ${sidebarCollapsed ? 'pt-14' : ''}`}>
       <div className="editorial-card overflow-hidden">
         {/* Top Banner */}
         <div className="px-6 py-4 border-b border-[var(--border-strong)] flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)]">
+            <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-secondary)]">
               {isFailed
                 ? 'Przetwarzanie zatrzymane'
                 : isCompleted
@@ -113,7 +113,7 @@ export function ProgressPanel({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="inline-flex items-center gap-1.5 rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs font-mono text-[var(--ink)]">
+            <div className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs font-mono text-[var(--ink)]">
               <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
               {formatDuration(elapsedSec)}
             </div>
@@ -140,7 +140,7 @@ export function ProgressPanel({
               return (
                 <div key={st.key} className="flex flex-col items-center text-center">
                   <div
-                    className="h-7 w-7 rounded-[2px] flex items-center justify-center font-mono text-[11px] font-semibold border transition"
+                    className="h-7 w-7 rounded-[4px] flex items-center justify-center font-mono text-[11px] font-semibold border transition"
                     style={
                       done
                         ? {
@@ -226,7 +226,7 @@ export function ProgressPanel({
 
           {/* Error Box */}
           {isFailed && (
-            <div className="rounded-[2px] border border-rose-600/40 bg-rose-500/5 p-4 space-y-3">
+            <div className="rounded-[4px] border border-rose-600/40 bg-rose-500/5 p-4 space-y-3">
               <div className="flex items-start gap-2.5 text-rose-700 dark:text-rose-300">
                 <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
                 <div className="text-xs">

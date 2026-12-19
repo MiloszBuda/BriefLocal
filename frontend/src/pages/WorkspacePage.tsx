@@ -281,7 +281,7 @@ export function WorkspacePage({
         >
           <div className="max-w-md w-full space-y-5">
             <div>
-              <p className="font-mono text-[10px] uppercase tracking-widest text-[var(--ink-muted)]">
+              <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-secondary)]">
                 Zapisana transkrypcja · {activeMeeting.utterances.length} wypowiedzi
               </p>
               <h2 className="mt-1 text-xl font-semibold text-[var(--ink)]">

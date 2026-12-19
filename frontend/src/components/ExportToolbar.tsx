@@ -69,7 +69,7 @@ export function ExportToolbar({
 
   return (
     <div className="flex items-center gap-1.5 flex-wrap">
-      <div className="inline-flex items-center rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface)] overflow-hidden divide-x divide-[var(--border-strong)]">
+      <div className="inline-flex items-center rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface)] overflow-hidden divide-x divide-[var(--border-strong)]">
         <button
           type="button"
           onClick={() => handleDownload('md')}

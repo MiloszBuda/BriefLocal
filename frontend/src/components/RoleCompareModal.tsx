@@ -111,7 +111,7 @@ export function RoleCompareModal({
       onClick={onClose}
     >
       <div
-        className="editorial-card w-full max-w-6xl h-[88vh] flex flex-col overflow-hidden shadow-2xl"
+        className="editorial-card w-full max-w-6xl h-[88vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -312,7 +312,7 @@ function CompareColumn({
                   return (
                     <div
                       key={b.id}
-                      className="rounded-[2px] border border-[var(--border-subtle)] p-2.5 text-xs"
+                      className="rounded-[4px] border border-[var(--border-subtle)] p-2.5 text-xs"
                       style={
                         isUnique
                           ? {
@@ -327,7 +327,7 @@ function CompareColumn({
                         <p className="text-[var(--ink)] leading-snug">{b.text}</p>
                         {isUnique ? (
                           <span
-                            className="shrink-0 rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] font-medium"
+                            className="shrink-0 rounded-[4px] px-1.5 py-0.5 font-mono text-[10px] font-medium"
                             style={{
                               backgroundColor: 'rgba(var(--accent-rgb), 0.12)',
                               color: 'var(--accent)',
@@ -336,7 +336,7 @@ function CompareColumn({
                             Unikalne {side}
                           </span>
                         ) : isShared ? (
-                          <span className="shrink-0 rounded-[2px] border border-[var(--border-strong)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+                          <span className="shrink-0 rounded-[4px] border border-[var(--border-strong)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
                             Wspólne
                           </span>
                         ) : null}
@@ -363,7 +363,7 @@ function CompareColumn({
                             {uniqueLabels.map((lbl) => (
                               <span
                                 key={lbl}
-                                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]"
+                                className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]"
                               >
                                 {lbl}
                               </span>

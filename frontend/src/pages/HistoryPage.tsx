@@ -93,10 +93,10 @@ export function HistoryPage({
 
   return (
     <div className="h-screen overflow-y-auto">
-      <div className={`max-w-6xl mx-auto py-9 px-6 space-y-6 ${sidebarCollapsed ? 'pl-16' : ''}`}>
+      <div className={`page-shell py-9 space-y-6 ${sidebarCollapsed ? 'pt-14' : ''}`}>
         <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[var(--border-strong)] pb-4">
           <div>
-            <p className="font-mono text-[11px] uppercase tracking-widest text-[var(--ink-muted)]">
+            <p className="font-mono text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-secondary)]">
               Archiwum
             </p>
             <h2 className="mt-1 text-2xl font-semibold tracking-tight text-[var(--ink)]">
@@ -202,10 +202,10 @@ export function HistoryPage({
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--ink-secondary)]">
+                          <span className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--ink-secondary)]">
                             .{m.source_format}
                           </span>
-                          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                          <span className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
                             {LANGUAGE_LABELS[m.detected_language] ?? m.detected_language}
                           </span>
                         </div>
@@ -218,7 +218,7 @@ export function HistoryPage({
                                 key={run.id}
                                 type="button"
                                 onClick={() => void handleOpen(m.id, run.id)}
-                                className="rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--cta-bg)] hover:text-[var(--cta-fg)] hover:border-[var(--cta-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink)] transition cursor-pointer"
+                                className="rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--cta-bg)] hover:text-[var(--cta-fg)] hover:border-[var(--cta-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink)] transition cursor-pointer"
                               >
                                 {run.role_name}
                               </button>
@@ -260,7 +260,7 @@ export function HistoryPage({
                                 type="button"
                                 onClick={() => void handleDelete(m.id)}
                                 disabled={deletingId === m.id}
-                                className="rounded-[2px] bg-rose-700 hover:bg-rose-800 px-2.5 py-1 text-xs font-semibold text-white transition cursor-pointer"
+                                className="rounded-[4px] bg-rose-700 hover:bg-rose-800 px-2.5 py-1 text-xs font-semibold text-white transition cursor-pointer"
                               >
                                 Usuń
                               </button>

@@ -58,13 +58,13 @@ export function TagInput({
         {label}
       </label>
       {helperText && <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{helperText}</p>}
-      <div className="mt-2 rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface)] p-2 focus-within:border-[var(--accent)] transition">
+      <div className="mt-2 rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface)] p-2 focus-within:border-[var(--accent)] transition">
         {tags.length > 0 && (
           <div className="flex flex-wrap gap-1.5 mb-2">
             {tags.map((tag, idx) => (
               <span
                 key={`${tag}-${idx}`}
-                className="inline-flex items-center gap-1 rounded-[2px] border px-2 py-0.5 text-xs font-medium"
+                className="inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 text-xs font-medium"
                 style={
                   variant === 'accent'
                     ? {

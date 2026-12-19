@@ -1,5 +1,13 @@
-import { useEffect, useState } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+} from 'react';
 import { Edit3, GitCompare, Info, RotateCcw } from 'lucide-react';
+import { STORAGE_KEYS } from '../themes/palettes';
 import type {
   MeetingDetail,
   MinutesDocument,
@@ -27,6 +35,14 @@ interface SplitViewWorkspaceProps {
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
+const DEFAULT_SPLIT_RATIO = 55;
+const MIN_SPLIT_RATIO = 30;
+const MAX_SPLIT_RATIO = 70;
+
+function clampSplitRatio(value: number): number {
+  return Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, Math.round(value * 10) / 10));
+}
+
 export function SplitViewWorkspace({
   meeting,
   run,
@@ -49,6 +65,85 @@ export function SplitViewWorkspace({
   const [highlightTrigger, setHighlightTrigger] = useState(0);
   const [compareOpen, setCompareOpen] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+
+  const [splitRatio, setSplitRatio] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.splitRatio);
+      if (saved !== null) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed)) {
+          return clampSplitRatio(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_SPLIT_RATIO;
+  });
+  const [isDragging, setIsDragging] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.splitRatio, String(splitRatio));
+    } catch {
+      // ignore storage errors
+    }
+  }, [splitRatio]);
+
+  useEffect(() => {
+    if (!isDragging) return;
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    return () => {
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+    };
+  }, [isDragging]);
+
+  const handleSplitterPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsDragging(true);
+  };
+
+  const handleSplitterPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (!isDragging || !splitContainerRef.current) return;
+    const rect = splitContainerRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = ((e.clientX - rect.left) / rect.width) * 100;
+    setSplitRatio(clampSplitRatio(pct));
+  };
+
+  const handleSplitterPointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    if (!isDragging) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setIsDragging(false);
+  };
+
+  const handleSplitterKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 5 : 2;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setSplitRatio((r) => clampSplitRatio(r - step));
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setSplitRatio((r) => clampSplitRatio(r + step));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setSplitRatio(MIN_SPLIT_RATIO);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setSplitRatio(MAX_SPLIT_RATIO);
+    } else if (e.key === 'Enter' || e.key === '0') {
+      e.preventDefault();
+      setSplitRatio(DEFAULT_SPLIT_RATIO);
+    }
+  };
 
   // Sync draft when run changes or edits are saved/reset
   useEffect(() => {
@@ -110,12 +205,12 @@ export function SplitViewWorkspace({
                 {meeting.title}
               </h2>
               {hasEditedVersion && (
-                <span className="rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--ink-secondary)] shrink-0">
+                <span className="rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--ink-secondary)] shrink-0">
                   Edytowane
                 </span>
               )}
               {run.config?.mode === 'baseline' && (
-                <span className="rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--ink-secondary)] shrink-0">
+                <span className="rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--ink-secondary)] shrink-0">
                   Baseline
                 </span>
               )}
@@ -209,7 +304,7 @@ export function SplitViewWorkspace({
 
         {/* Details Metrics Bar — Visible ONLY when Szczegóły is toggled ON */}
         {showDetails && (
-          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 flex items-center flex-wrap gap-x-5 gap-y-1 font-mono text-[11px] text-[var(--ink-secondary)]">
+          <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 flex items-center flex-wrap gap-x-5 gap-y-1 font-mono text-[11px] text-[var(--ink-secondary)]">
             <span>Model: {modelDisplay}</span>
             {typeof metrics.total_seconds === 'number' && (
               <span>Czas: {formatDuration(metrics.total_seconds)}</span>
@@ -229,9 +324,13 @@ export function SplitViewWorkspace({
         )}
       </header>
 
-      {/* Main Split-View: Left Editorial Minutes, Right Interactive Transcript */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-strong)] overflow-hidden">
-        <div className="lg:col-span-7 min-h-0 h-full overflow-hidden">
+      {/* Main Split-View: Draggable Left Editorial Minutes / Right Interactive Transcript */}
+      <div
+        ref={splitContainerRef}
+        className={`flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden ${isDragging ? 'select-none' : ''}`}
+        style={{ '--split-left': `${splitRatio}%` } as CSSProperties}
+      >
+        <div className="min-h-0 min-w-0 h-1/2 lg:h-full lg:w-[var(--split-left)] lg:shrink-0 overflow-hidden border-b lg:border-b-0 border-[var(--border-strong)]">
           <MinutesPane
             document={editMode ? draftDoc : effectiveDoc}
             utterances={meeting.utterances}
@@ -247,7 +346,35 @@ export function SplitViewWorkspace({
             onClickCitations={handleClickCitations}
           />
         </div>
-        <div className="lg:col-span-5 min-h-0 h-full overflow-hidden">
+
+        {/* Desktop Draggable Splitter Handle (double-click resets to 55%) */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Zmień proporcje paneli"
+          aria-valuenow={Math.round(splitRatio)}
+          aria-valuemin={MIN_SPLIT_RATIO}
+          aria-valuemax={MAX_SPLIT_RATIO}
+          tabIndex={0}
+          title="Przeciągnij, aby zmienić szerokość (podwójne kliknięcie resetuje do 55%)"
+          onPointerDown={handleSplitterPointerDown}
+          onPointerMove={handleSplitterPointerMove}
+          onPointerUp={handleSplitterPointerUp}
+          onPointerCancel={handleSplitterPointerUp}
+          onDoubleClick={() => setSplitRatio(DEFAULT_SPLIT_RATIO)}
+          onKeyDown={handleSplitterKeyDown}
+          className="hidden lg:flex relative z-10 w-2 -mx-1 shrink-0 items-center justify-center cursor-col-resize select-none group focus:outline-none"
+        >
+          <span
+            className={`h-full transition-colors ${
+              isDragging
+                ? 'w-[2px] bg-[var(--accent)]'
+                : 'w-px bg-[var(--border-strong)] group-hover:w-[2px] group-hover:bg-[var(--accent)] group-focus-visible:w-[2px] group-focus-visible:bg-[var(--accent)]'
+            }`}
+          />
+        </div>
+
+        <div className="min-h-0 min-w-0 flex-1 h-1/2 lg:h-full overflow-hidden">
           <TranscriptPane
             utterances={meeting.utterances}
             highlightedCodes={highlightedCodes}

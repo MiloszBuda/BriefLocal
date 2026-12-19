@@ -216,7 +216,7 @@ export function UploadPanel({
   };
 
   return (
-    <div className={`max-w-5xl mx-auto py-10 px-8 ${sidebarCollapsed ? 'pl-16' : ''}`}>
+    <div className={`page-shell py-9 ${sidebarCollapsed ? 'pt-14' : ''}`}>
       {/* Minimalist Editorial Header */}
       <div className="flex items-baseline justify-between gap-4 mb-6">
         <h2 className="text-2xl font-semibold tracking-tight text-[var(--ink)]">
@@ -309,7 +309,7 @@ export function UploadPanel({
                 onDragLeave={() => setDragActive(false)}
                 onDrop={handleDrop}
                 onClick={() => fileInputRef.current?.click()}
-                className="flex flex-col items-center justify-center rounded-[2px] border border-dashed px-6 py-14 min-h-[260px] text-center transition cursor-pointer"
+                className="flex flex-col items-center justify-center rounded-[4px] border border-dashed px-6 py-14 min-h-[260px] text-center transition cursor-pointer"
                 style={{
                   borderColor: dragActive
                     ? 'var(--accent)'
@@ -408,7 +408,7 @@ export function UploadPanel({
               <span>Opcje</span>
               {nonDefaultCount > 0 && (
                 <span
-                  className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-[2px] font-mono text-[10px] font-semibold"
+                  className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-[4px] font-mono text-[10px] font-semibold"
                   style={{
                     backgroundColor: 'rgba(var(--accent-rgb), 0.14)',
                     color: 'var(--accent)',
@@ -441,7 +441,7 @@ export function UploadPanel({
           onClick={() => setOptionsOpen(false)}
         >
           <div
-            className="editorial-card w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden shadow-xl"
+            className="editorial-card w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
@@ -476,7 +476,7 @@ export function UploadPanel({
                       key={opt.id}
                       type="button"
                       onClick={() => setOutputLanguage(opt.id)}
-                      className={`rounded-[2px] border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                      className={`rounded-[4px] border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
                         outputLanguage === opt.id
                           ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)] border-[var(--cta-bg)]'
                           : 'bg-[var(--surface)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
@@ -603,7 +603,7 @@ export function UploadPanel({
                 </button>
 
                 {showAdvanced && (
-                  <div className="mt-3 space-y-2.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+                  <div className="mt-3 space-y-2.5 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
                     <OptionCheckbox
                       title="Tryb Baseline (1 prompt)"
                       description="Pojedyncze zapytanie bez podziału na etapy — do porównań."
