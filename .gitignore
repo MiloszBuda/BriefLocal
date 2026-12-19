@@ -180,13 +180,20 @@ cython_debug/
 .cursorignore
 .cursorindexingignore
 
-# Project runtime data & SQLite databases
+# Project runtime data, Whisper ASR cache & SQLite databases
 data/
+data/whisper_cache/
 *.db
 *.db-shm
 *.db-wal
 *.sqlite
 *.sqlite3
+
+# Tauri v2 desktop build artifacts, auto-generated schemas & bundled PyInstaller sidecar binaries
+# (keep src-tauri/icons/ tracked)
+src-tauri/target/
+src-tauri/binaries/
+src-tauri/gen/schemas/
 
 # Frontend dependencies & build artifacts
 frontend/node_modules/

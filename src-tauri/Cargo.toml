@@ -1,0 +1,19 @@
+[package]
+name = "brieflocal-desktop"
+version = "2.0.0"
+description = "BriefLocal — 100% Local Offline Meeting Minutes Desktop App"
+authors = ["BriefLocal"]
+edition = "2021"
+
+[lib]
+name = "brieflocal_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
