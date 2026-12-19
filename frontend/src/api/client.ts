@@ -109,13 +109,27 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const url = await resolveApiPath(path);
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(init?.headers ?? {}),
-    },
-  });
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const hasJsonBody =
+    init?.body !== undefined &&
+    init?.body !== null &&
+    !(init.body instanceof FormData) &&
+    method !== 'GET' &&
+    method !== 'HEAD';
+
+  let fetchInit: RequestInit | undefined = init;
+  if (hasJsonBody || init?.headers !== undefined) {
+    const headers = new Headers(init?.headers);
+    if (hasJsonBody && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    fetchInit = {
+      ...init,
+      headers,
+    };
+  }
+
+  const response = await fetch(url, fetchInit);
 
   if (!response.ok) {
     let detail = response.statusText;

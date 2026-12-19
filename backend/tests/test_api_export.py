@@ -523,6 +523,36 @@ def test_cors_loopback_and_spa_fallback(tmp_path: Path) -> None:
         cors_ok = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
         assert cors_ok.headers.get("access-control-allow-origin") == "http://localhost:5173"
 
+        # CORS preflight OPTIONS on /api/health and /api/asr/status from Tauri & local origins
+        for endpoint in ("/api/health", "/api/asr/status"):
+            for origin in (
+                "http://tauri.localhost",
+                "https://tauri.localhost",
+                "tauri://localhost",
+                "http://127.0.0.1:5173",
+                "http://sub.localhost",
+                "http://[::1]:5173",
+            ):
+                opt = client.options(
+                    endpoint,
+                    headers={
+                        "Origin": origin,
+                        "Access-Control-Request-Method": "GET",
+                        "Access-Control-Request-Headers": "content-type",
+                    },
+                )
+                assert opt.status_code == 200, f"{endpoint} {origin}: {opt.text}"
+                assert opt.headers.get("access-control-allow-origin") == origin
+
+            opt_bad = client.options(
+                endpoint,
+                headers={
+                    "Origin": "https://evil.example.com",
+                    "Access-Control-Request-Method": "GET",
+                },
+            )
+            assert opt_bad.status_code == 400
+
         # Non-loopback origin rejected
         cors_bad = client.get("/api/health", headers={"Origin": "https://evil.example.com"})
         assert "access-control-allow-origin" not in cors_bad.headers

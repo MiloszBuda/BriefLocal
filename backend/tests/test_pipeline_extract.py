@@ -16,7 +16,11 @@ from backend.app.models.schemas import (
     Utterance,
 )
 from backend.app.pipeline.baseline import resolve_output_language, run_baseline_minutes
-from backend.app.pipeline.chunker import chunk_utterances, estimate_tokens
+from backend.app.pipeline.chunker import (
+    chunk_utterances,
+    effective_chunk_target_tokens,
+    estimate_tokens,
+)
 from backend.app.pipeline.deep_scan import run_role_deep_scan
 from backend.app.pipeline.extractor import (
     ChunkExtractionResponse,
@@ -118,6 +122,15 @@ def test_chunker_handles_single_huge_utterance_gracefully() -> None:
     assert len(chunks) == 2
     assert chunks[0].utterance_codes == ["U001"]
     assert chunks[1].utterance_codes == ["U002"]
+
+
+def test_effective_chunk_target_tokens_caps_for_4k_vram_profiles() -> None:
+    assert effective_chunk_target_tokens(1800, 4096) == 1100
+    assert effective_chunk_target_tokens(1800, 2048) == 1100
+    assert effective_chunk_target_tokens(850, 4096) == 850
+    assert effective_chunk_target_tokens(1800, 6144) == 1800
+    with pytest.raises(ValueError):
+        effective_chunk_target_tokens(0, 4096)
 
 
 # ---------------------------------------------------------------------------

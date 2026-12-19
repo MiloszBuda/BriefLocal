@@ -33,7 +33,7 @@ from backend.app.models.schemas import (
 )
 
 from .baseline import run_baseline_minutes
-from .chunker import chunk_utterances
+from .chunker import chunk_utterances, effective_chunk_target_tokens
 from .deep_scan import run_role_deep_scan
 from .extractor import extract_meeting_facts
 from .reducer import fact_embedding_text, reduce_and_deduplicate_facts
@@ -258,9 +258,13 @@ class PipelineOrchestrator:
             message=f"Dzielenie {len(meeting.utterances)} wypowiedzi na chunki...",
             percent=10.0,
         )
+        target_tokens = effective_chunk_target_tokens(
+            self.settings.chunk_target_tokens,
+            num_ctx,
+        )
         chunks = chunk_utterances(
             meeting.utterances,
-            target_tokens=self.settings.chunk_target_tokens,
+            target_tokens=target_tokens,
             overlap_utterances=self.settings.chunk_overlap_utterances,
         )
         stage_latencies_ms["chunking"] = round((time.perf_counter() - t_chunk) * 1000.0, 2)

@@ -431,7 +431,9 @@ def build_llm_client(settings: Settings, *, mock: bool = False) -> LLMClient:
         default_model=settings.get_model_profile().model_name,
         default_embedding_model=settings.embedding_model,
         default_num_ctx=settings.get_model_profile().num_ctx,
+        default_num_predict=settings.ollama_num_predict,
         timeout_sec=settings.ollama_timeout_sec,
+        stream_read_timeout_sec=settings.ollama_stream_read_timeout_sec,
         embed_timeout_sec=settings.ollama_embed_timeout_sec,
     )
 

@@ -34,6 +34,21 @@ def _validate_loopback_url(base_url: str) -> str:
     return cleaned
 
 
+def _format_httpx_error(exc: httpx.HTTPError) -> str:
+    """Format an ``httpx.HTTPError`` with its class name so errors are never blank."""
+    exc_name = type(exc).__name__
+    msg = str(exc).strip()
+    if isinstance(exc, httpx.HTTPStatusError):
+        try:
+            body = exc.response.text.strip()
+        except Exception:
+            body = ""
+        if body:
+            snippet = body[:300]
+            return f"{exc_name}: {msg} ({snippet})" if msg else f"{exc_name}: {snippet}"
+    return f"{exc_name}: {msg}" if msg else exc_name
+
+
 class OllamaClient:
     """Async Ollama REST client bound strictly to localhost."""
 
@@ -44,7 +59,9 @@ class OllamaClient:
         default_model: str = MODEL_PROFILES["fast_4gb"].model_name,
         default_embedding_model: str = DEFAULT_EMBEDDING_MODEL,
         default_num_ctx: int = MODEL_PROFILES["fast_4gb"].num_ctx,
-        timeout_sec: float = 180.0,
+        default_num_predict: int = 2048,
+        timeout_sec: float = 300.0,
+        stream_read_timeout_sec: float = 120.0,
         embed_timeout_sec: float = 120.0,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
@@ -52,7 +69,9 @@ class OllamaClient:
         self.default_model = default_model
         self.default_embedding_model = default_embedding_model
         self.default_num_ctx = default_num_ctx
+        self.default_num_predict = default_num_predict
         self.timeout_sec = timeout_sec
+        self.stream_read_timeout_sec = stream_read_timeout_sec
         self.embed_timeout_sec = embed_timeout_sec
         self._external_client = http_client is not None
         self._client = http_client or httpx.AsyncClient(
@@ -70,6 +89,62 @@ class OllamaClient:
         if not self._external_client:
             await self._client.aclose()
 
+    @staticmethod
+    async def _consume_chat_response(response: httpx.Response) -> str:
+        """Consume streamed NDJSON chunks (or a single JSON payload) into message content."""
+        parts: list[str] = []
+        raw_lines: list[str] = []
+        parsed_any_chunk = False
+
+        async for line in response.aiter_lines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            raw_lines.append(stripped)
+            try:
+                chunk = json.loads(stripped)
+            except json.JSONDecodeError:
+                # Could be a multi-line pretty-printed single JSON response in mocks.
+                continue
+
+            if not isinstance(chunk, dict):
+                raise LLMError(f"Unexpected Ollama /api/chat response shape: {chunk!r}")
+            if chunk.get("error"):
+                raise LLMError(f"Ollama /api/chat error: {chunk['error']}")
+
+            parsed_any_chunk = True
+            message = chunk.get("message")
+            if message is not None:
+                if not isinstance(message, dict):
+                    raise LLMError(f"Unexpected Ollama /api/chat response shape: {chunk!r}")
+                piece = message.get("content", "")
+                if not isinstance(piece, str):
+                    raise LLMError(f"Unexpected Ollama /api/chat response shape: {chunk!r}")
+                if piece:
+                    parts.append(piece)
+
+            if chunk.get("done") is True:
+                break
+
+        if not parsed_any_chunk and raw_lines:
+            try:
+                data = json.loads("\n".join(raw_lines))
+            except json.JSONDecodeError as exc:
+                raise LLMError(f"Invalid JSON from Ollama /api/chat: {exc}") from exc
+            if not isinstance(data, dict):
+                raise LLMError(f"Unexpected Ollama /api/chat response shape: {data!r}")
+            if data.get("error"):
+                raise LLMError(f"Ollama /api/chat error: {data['error']}")
+            message = data.get("message") or {}
+            if not isinstance(message, dict):
+                raise LLMError(f"Unexpected Ollama /api/chat response shape: {data!r}")
+            content = message.get("content", "")
+            if not isinstance(content, str):
+                raise LLMError(f"Unexpected Ollama /api/chat response shape: {data!r}")
+            return content
+
+        return "".join(parts)
+
     async def _post_chat(
         self,
         *,
@@ -79,46 +154,65 @@ class OllamaClient:
         num_ctx: int,
         json_schema: dict[str, Any] | None = None,
         think: bool | None = None,
+        num_predict: int | None = None,
     ) -> str:
+        resolved_num_predict = (
+            self.default_num_predict if num_predict is None else num_predict
+        )
+        options: dict[str, Any] = {
+            "temperature": temperature,
+            "num_ctx": num_ctx,
+        }
+        if resolved_num_predict > 0:
+            options["num_predict"] = resolved_num_predict
+
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
-            "stream": False,
-            "options": {
-                "temperature": temperature,
-                "num_ctx": num_ctx,
-            },
+            "stream": True,
+            "options": options,
         }
         if json_schema is not None:
             payload["format"] = json_schema
         if think is not None:
             payload["think"] = think
 
-        try:
-            response = await self._client.post(
+        read_timeout = min(self.timeout_sec, self.stream_read_timeout_sec)
+        stream_timeout = httpx.Timeout(
+            connect=min(10.0, self.timeout_sec),
+            read=read_timeout,
+            write=min(30.0, self.timeout_sec),
+            pool=min(10.0, self.timeout_sec),
+        )
+
+        async def _stream_once(req_payload: dict[str, Any]) -> tuple[int, str]:
+            async with self._client.stream(
+                "POST",
                 f"{self.base_url}/api/chat",
-                json=payload,
-                timeout=self.timeout_sec,
-            )
-            # Some older models/Ollama builds reject the optional `think` parameter with HTTP 400.
-            if response.status_code == 400 and "think" in payload:
+                json=req_payload,
+                timeout=stream_timeout,
+            ) as response:
+                # Some older models/Ollama builds reject the optional `think` parameter with 400.
+                if response.status_code == 400 and "think" in req_payload:
+                    await response.aread()
+                    return 400, ""
+                if response.is_error:
+                    await response.aread()
+                    response.raise_for_status()
+                content = await self._consume_chat_response(response)
+                return response.status_code, content
+
+        try:
+            status_code, content = await _stream_once(payload)
+            if status_code == 400 and "think" in payload:
                 retry_payload = {k: v for k, v in payload.items() if k != "think"}
-                response = await self._client.post(
-                    f"{self.base_url}/api/chat",
-                    json=retry_payload,
-                    timeout=self.timeout_sec,
-                )
-            response.raise_for_status()
+                _, content = await _stream_once(retry_payload)
         except httpx.HTTPError as exc:
             raise LLMConnectionError(
-                f"Ollama /api/chat failed for model {model!r} at {self.base_url}: {exc}"
+                f"Ollama /api/chat failed for model {model!r} at {self.base_url}: "
+                f"{_format_httpx_error(exc)}"
             ) from exc
 
-        data = response.json()
-        message = data.get("message") or {}
-        content = message.get("content", "")
-        if not isinstance(content, str):
-            raise LLMError(f"Unexpected Ollama /api/chat response shape: {data!r}")
         return content
 
     @staticmethod
@@ -160,16 +254,24 @@ class OllamaClient:
             last_error = exc
 
         # 1 automatic JSON-repair retry with deterministic temperature=0.0
+        # Keep the failed response snippet bounded so repair never overflows a 4K context window.
+        snippet = (
+            raw_content
+            if len(raw_content) <= 1200
+            else f"{raw_content[:700]}\n...[truncated {len(raw_content) - 1100} chars]...\n"
+            f"{raw_content[-400:]}"
+        )
         repair_messages = [
             *messages,
-            {"role": "assistant", "content": raw_content},
+            {"role": "assistant", "content": snippet},
             {
                 "role": "user",
                 "content": (
-                    "Your previous response did not match the required JSON schema.\n"
+                    "Your previous response did not match the JSON schema or was cut off.\n"
                     f"Validation error: {last_error}\n"
-                    "Return ONLY a single valid JSON object matching the exact schema, "
-                    "with no markdown fences and no extra commentary."
+                    "Return ONLY a single compact, valid JSON object matching the exact schema, "
+                    "keeping text fields concise so the complete JSON finishes cleanly without "
+                    "truncation, with no markdown fences and no extra commentary."
                 ),
             },
         ]
@@ -235,7 +337,8 @@ class OllamaClient:
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise LLMConnectionError(
-                f"Ollama /api/embed failed for model {resolved_model!r} at {self.base_url}: {exc}"
+                f"Ollama /api/embed failed for model {resolved_model!r} at {self.base_url}: "
+                f"{_format_httpx_error(exc)}"
             ) from exc
 
         data = response.json()
@@ -260,7 +363,7 @@ class OllamaClient:
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise LLMConnectionError(
-                f"Ollama /api/tags failed at {self.base_url}: {exc}"
+                f"Ollama /api/tags failed at {self.base_url}: {_format_httpx_error(exc)}"
             ) from exc
 
         data = response.json()

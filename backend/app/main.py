@@ -29,7 +29,7 @@ from backend.app.llm.client import LLMClient
 from backend.app.llm.ollama_client import OllamaClient
 
 _LOOPBACK_ORIGIN_REGEX = (
-    r"^(?:https?://(?:127\.0\.0\.1|localhost|\[::1\]|tauri\.localhost)(?::\d+)?|"
+    r"^(?:https?://(?:127\.0\.0\.1|\[::1\]|(?:[a-zA-Z0-9-]+\.)*localhost)(?::\d+)?|"
     r"tauri://localhost)$"
 )
 _DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
@@ -76,7 +76,9 @@ def create_app(
             default_model=default_profile.model_name,
             default_embedding_model=resolved_settings.embedding_model,
             default_num_ctx=default_profile.num_ctx,
+            default_num_predict=resolved_settings.ollama_num_predict,
             timeout_sec=resolved_settings.ollama_timeout_sec,
+            stream_read_timeout_sec=resolved_settings.ollama_stream_read_timeout_sec,
             embed_timeout_sec=resolved_settings.ollama_embed_timeout_sec,
         )
     else:

@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.app.llm.client import LLMClient
+from backend.app.llm.client import LLMClient, LLMValidationError
 from backend.app.models.schemas import (
     ActionItem,
     BulletItem,
@@ -789,8 +789,10 @@ async def synthesize_minutes(
         "from the fact); put risk and open_question facts into risks_and_questions; and put any "
         "remaining discussion_point or metric facts not already in for_you into other_topics.\n"
         "Every bullet and action item MUST include non-empty fact_ids and exact utterance_codes "
-        "copied verbatim from the source facts. Leave a section list empty if no facts belong "
-        "to it."
+        "copied verbatim from the source facts. Keep every bullet `text` to ONE concise sentence "
+        "(under 22 words), keep each action item `task` short (5-12 words without repeating owner "
+        "or deadline), and keep `topic_tags` to at most 1-2 short tags so the JSON stays compact. "
+        "Leave a section list empty if no facts belong to it."
     )
 
     user_prompt = (
@@ -802,17 +804,24 @@ async def synthesize_minutes(
         f"Selected facts (sorted by priority):\n{_format_selected_facts(selected_facts)}"
     )
 
-    payload = await llm.chat_json(
-        [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        _SynthesizedMinutesPayload,
-        temperature=0.2,
-        num_ctx=num_ctx,
-        model=model,
-        think=think,
-    )
+    try:
+        payload = await llm.chat_json(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            _SynthesizedMinutesPayload,
+            temperature=0.2,
+            num_ctx=num_ctx,
+            model=model,
+            think=think,
+        )
+    except LLMValidationError:
+        payload = _SynthesizedMinutesPayload(
+            executive_summary=_default_executive_summary(
+                meeting_title, role, selected_facts, resolved_lang
+            )
+        )
 
     return _reconcile_minutes_document(
         payload,

@@ -755,6 +755,57 @@ def test_reconcile_rejects_prompt_echo_unmatched_and_backfills_action_fields() -
     assert "During 'Q3 Sync'" in doc_en.executive_summary
 
 
+async def test_synthesize_minutes_recovers_gracefully_on_validation_error() -> None:
+    from backend.app.llm.client import LLMValidationError
+
+    role = RoleProfile(
+        id="preset-em",
+        name="Engineering Manager",
+        focus_topics=["architektura", "wydajność"],
+        deprioritize=["marketing"],
+        always_include=["decision", "action_item", "risk"],
+        detail_level="medium",
+        max_bullets=14,
+    )
+    selected = [
+        SelectedFact(
+            fact=ExtractedFact(
+                id="f-dec",
+                fact_type="decision",
+                content="Zatwierdzono wdrożenie PgBouncer do końca października.",
+                topic_tags=["architektura"],
+                utterance_codes=["U001"],
+                base_global_importance=0.92,
+            ),
+            global_importance=0.92,
+            role_relevance=0.88,
+            inclusion_reason="both",
+            in_for_you=True,
+            section_hint="decisions",
+        )
+    ]
+
+    def _raise_validation(_msgs: list[dict[str, str]]) -> _SynthesizedMinutesPayload:
+        raise LLMValidationError("simulated truncated JSON")
+
+    llm = MockLLMClient()
+    llm.register_handler(_SynthesizedMinutesPayload, _raise_validation)
+
+    doc = await synthesize_minutes(
+        selected_facts=selected,
+        meeting_title="PayFlow Q3/Q4",
+        role=role,
+        output_language="pl",
+        detected_language="pl",
+        glossary=[],
+        llm=llm,
+    )
+    assert "PgBouncer" in doc.executive_summary
+    assert len(doc.for_you) == 1
+    assert len(doc.decisions) == 1
+    assert doc.decisions[0].utterance_codes == ["U001"]
+
+
 # ---------------------------------------------------------------------------
 # Stage 8: 2-Stage Verifier tests
 # ---------------------------------------------------------------------------

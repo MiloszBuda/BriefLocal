@@ -36,6 +36,17 @@ def estimate_tokens(text: str) -> int:
     return max(1, math.ceil(max(char_est, word_est)))
 
 
+def effective_chunk_target_tokens(requested_target: int, num_ctx: int) -> int:
+    """Cap chunk size so prompt + chunk + structured JSON output fit safely in ``num_ctx``."""
+    if requested_target <= 0:
+        raise ValueError("requested_target must be positive")
+    if num_ctx <= 0:
+        return requested_target
+    if num_ctx <= 4096:
+        return min(requested_target, 1100)
+    return min(requested_target, max(1100, int(num_ctx * 0.30)))
+
+
 def chunk_utterances(
     utterances: list[Utterance],
     target_tokens: int = 1800,

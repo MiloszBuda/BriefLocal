@@ -667,11 +667,13 @@ async def test_ollama_client_think_stripping_json_retry_and_embed() -> None:
         assert result.utterance_codes == ["U001"]
         assert result.score == 0.85
 
-        # Verify Qwen3 automatically sent think=False and repair retry used temperature=0.0
+        # Verify Qwen3 sent think=False, stream=True, num_predict, and repair temperature=0.0
         chat_calls = [c["body"] for c in calls if c["path"] == "/api/chat"]
         assert len(chat_calls) == 2
+        assert chat_calls[0]["stream"] is True
         assert chat_calls[0]["think"] is False
         assert chat_calls[0]["options"]["num_ctx"] == 4096
+        assert chat_calls[0]["options"]["num_predict"] == 2048
         assert chat_calls[1]["options"]["temperature"] == 0.0
 
         text = await client.chat_text([{"role": "user", "content": "Say hi"}])
@@ -680,6 +682,107 @@ async def test_ollama_client_think_stripping_json_retry_and_embed() -> None:
         embs = await client.embed_batch(["hello", "world"])
         assert embs == [[0.6, 0.8], [0.6, 0.8]]
         assert await client.embed_batch([]) == []
+
+
+@pytest.mark.asyncio
+async def test_ollama_client_streaming_ndjson_think_fallback_and_read_timeout() -> None:
+    calls: list[dict] = []
+
+    def streaming_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else {}
+        calls.append({"path": request.url.path, "body": body})
+
+        # First call simulates older Ollama build rejecting `think` with HTTP 400
+        if len(calls) == 1 and "think" in body:
+            return httpx.Response(400, json={"error": "unknown field think"})
+
+        ndjson = "\n".join(
+            [
+                json.dumps(
+                    {"message": {"role": "assistant", "content": '{"summary": '}, "done": False}
+                ),
+                json.dumps(
+                    {
+                        "message": {"role": "assistant", "content": '"Streamed OK", '},
+                        "done": False,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": '"utterance_codes": ["U002"], "score": 0.9}',
+                        },
+                        "done": False,
+                    }
+                ),
+                json.dumps({"message": {"role": "assistant", "content": ""}, "done": True}),
+            ]
+        )
+        return httpx.Response(200, content=ndjson.encode("utf-8"))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(streaming_handler)) as http_client:
+        client = OllamaClient(
+            base_url="http://127.0.0.1:11434",
+            default_model="qwen3:4b",
+            default_num_predict=1536,
+            http_client=http_client,
+        )
+        parsed = await client.chat_json(
+            [{"role": "user", "content": "Extract [U002]"}],
+            _SimpleFactList,
+        )
+        assert parsed.summary == "Streamed OK"
+        assert parsed.utterance_codes == ["U002"]
+        assert parsed.score == 0.9
+        assert len(calls) == 2
+        assert calls[0]["body"]["stream"] is True
+        assert calls[0]["body"]["options"]["num_predict"] == 1536
+        assert "think" in calls[0]["body"]
+        assert "think" not in calls[1]["body"]
+
+    # Empty ReadTimeout("") must include exception class name (never blank after colon)
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(timeout_handler)) as http_client:
+        client = OllamaClient(http_client=http_client)
+        with pytest.raises(LLMConnectionError, match="ReadTimeout"):
+            await client.chat_text([{"role": "user", "content": "hi"}])
+        with pytest.raises(LLMConnectionError, match="ReadTimeout"):
+            await client.embed_batch(["hi"])
+        with pytest.raises(LLMConnectionError, match="ReadTimeout"):
+            await client.list_models()
+
+    # Repair retry truncates huge broken responses so 4K num_ctx is never overflowed
+    repair_bodies: list[dict] = []
+
+    def truncated_then_ok(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else {}
+        repair_bodies.append(body)
+        if len(repair_bodies) == 1:
+            huge_broken = '{"summary": "' + ("x" * 5000)
+            return httpx.Response(
+                200, json={"message": {"role": "assistant", "content": huge_broken}}
+            )
+        return httpx.Response(
+            200,
+            json={
+                "message": {
+                    "role": "assistant",
+                    "content": '{"summary": "Compact", "utterance_codes": ["U001"], "score": 0.8}',
+                }
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(truncated_then_ok)) as http_client:
+        client = OllamaClient(http_client=http_client)
+        repaired = await client.chat_json([{"role": "user", "content": "test"}], _SimpleFactList)
+        assert repaired.summary == "Compact"
+        assert len(repair_bodies) == 2
+        assistant_msg = repair_bodies[1]["messages"][-2]["content"]
+        assert len(assistant_msg) < 1500
+        assert "truncated" in assistant_msg
 
 
 @pytest.mark.asyncio

@@ -109,7 +109,9 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     ollama_base_url: str = "http://127.0.0.1:11434"
-    ollama_timeout_sec: float = 180.0
+    ollama_timeout_sec: float = 300.0
+    ollama_stream_read_timeout_sec: float = 120.0
+    ollama_num_predict: int = 2048
     ollama_embed_timeout_sec: float = 120.0
 
     # Local storage

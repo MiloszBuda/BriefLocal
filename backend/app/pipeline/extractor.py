@@ -388,8 +388,9 @@ async def extract_chunk_facts(
 
     system_prompt = (
         "You are a precision meeting fact extractor.\n"
-        "Extract ALL concrete, grounded facts from the provided transcript chunk regardless of "
-        "any specific job role (the transcript may be Polish, English, or mixed Ponglish).\n"
+        "Extract the 6-10 highest-signal, concrete, grounded facts from the provided transcript "
+        "chunk regardless of any specific job role (the transcript may be Polish, English, or "
+        "mixed Ponglish).\n"
         "Fact types:\n"
         "- `decision`: agreed decision or commitment.\n"
         "- `action_item`: concrete task assigned to an owner. For EVERY `action_item`, ALWAYS "
@@ -402,16 +403,21 @@ async def extract_chunk_facts(
         "- `metric`: concrete budget, KPI, timeline date, headcount, or quantitative figure.\n"
         "- `discussion_point`: substantive technical, product, staffing, or client topic.\n"
         "Strict rules:\n"
-        "- Every `content` MUST be a complete, self-contained statement with clear subject and "
-        "context — NEVER emit a bare date (e.g. '15 października'), bare number "
+        "- Consolidate related details from the same utterance or exchange into ONE concise fact "
+        "(target 6-10 facts total for this chunk; NEVER exceed 12 facts). Prioritize decisions, "
+        "action items, risks, open questions, and key metrics.\n"
+        "- Every `content` MUST be a complete, concise, self-contained statement with clear "
+        "subject and context — NEVER emit a bare date (e.g. '15 października'), bare number "
         "(e.g. '800 req/s'), or bare currency amount (e.g. '180 tys. PLN') without explaining "
         "what it refers to.\n"
-        "- Write each fact clearly in the main language of the transcript.\n"
+        "- IMPORTANT: Match the transcript's language verbatim — if the transcript is in Polish, "
+        "write every `content` and `deadline` in Polish (do NOT translate to English).\n"
         "- Cite ONLY utterance codes that appear verbatim in this chunk.\n"
-        "- Include a short verbatim `quote` from the cited utterance.\n"
+        "- Include a short verbatim `quote` (at most 10-12 words) from the cited utterance and "
+        "1-2 concise `topic_tags`.\n"
         "- Rate `base_global_importance` in [0.0, 1.0] (decisions/critical actions ~0.85-0.95, "
         "major risks ~0.75-0.90, side details ~0.3-0.55).\n"
-        "- Return JSON matching the schema strictly."
+        "- Return compact JSON matching the schema strictly."
     )
 
     user_prompt = (
