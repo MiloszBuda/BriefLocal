@@ -850,6 +850,66 @@ async def test_verifier_stage1_stage2_and_strict_mode() -> None:
     assert strict_metrics["unsupported_count"] == 0
 
 
+async def test_verifier_stage2_prompt_includes_open_question_rule() -> None:
+    utts = _sample_utterances()
+    draft = MinutesDocument(
+        meeting_title="Test Sync",
+        role_name="Engineering Manager",
+        output_language="pl",
+        executive_summary="Krótkie podsumowanie.",
+        risks_and_questions=[
+            BulletItem(
+                id="q-1",
+                text="Czy mamy potwierdzone terminy wydań w Q3 dla klienta?",
+                fact_type="open_question",
+                utterance_codes=["U003"],
+            ),
+            BulletItem(
+                id="r-1",
+                text="Ryzyko przekroczenia budżetu 50000 PLN.",
+                fact_type="risk",
+                utterance_codes=["U003"],
+            ),
+        ],
+    )
+
+    captured_messages: list[list[dict[str, str]]] = []
+
+    def _capture_and_judge(msgs: list[dict[str, str]]) -> _BatchVerificationResult:
+        captured_messages.append(msgs)
+        return _BatchVerificationResult(
+            judgments=[
+                _BulletJudgment(bullet_id="q-1", status="supported", note=""),
+                _BulletJudgment(bullet_id="r-1", status="supported", note=""),
+            ]
+        )
+
+    llm = MockLLMClient()
+    llm.register_handler(_BatchVerificationResult, _capture_and_judge)
+
+    cfg = PipelineConfig(enable_llm_verification=True, strict_verification=False)
+    verified_doc, metrics = await verify_minutes_document(draft, utts, cfg, llm)
+
+    assert len(captured_messages) == 1
+    system_prompt = captured_messages[0][0]["content"]
+    user_prompt = captured_messages[0][1]["content"]
+
+    assert "open_question" in system_prompt
+    assert "does NOT need to contain an answer or resolution" in system_prompt
+    assert "SAME language as the bullet" in system_prompt
+    assert "Leave `note` empty when `status` is `supported`" in system_prompt
+    assert "type=open_question" in user_prompt
+    assert "type=risk" in user_prompt
+
+    by_id = {b.id: b for b in verified_doc.risks_and_questions}
+    assert by_id["q-1"].verification_status == "supported"
+    assert by_id["q-1"].verification_note is None
+    assert by_id["r-1"].verification_status == "supported"
+    assert by_id["r-1"].verification_note is None
+    assert metrics["supported_count"] == 2
+    assert metrics["partial_count"] == 0
+
+
 # ---------------------------------------------------------------------------
 # End-to-End Orchestrator tests (Cache, Deep Scan, Baseline, Compare)
 # ---------------------------------------------------------------------------

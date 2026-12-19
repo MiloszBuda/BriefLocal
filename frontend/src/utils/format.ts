@@ -20,6 +20,28 @@ export function formatTimestamp(sec: number | null | undefined): string {
   return `${mm}:${ss}`;
 }
 
+/**
+ * Formats a user-facing citation chip cleanly as timestamp only (e.g. `03:25`),
+ * falling back to `#8` derived from sequence index when no timestamp is present.
+ * Never exposes raw internal `U008` prefixes.
+ */
+export function formatCitationLabel(
+  code: string,
+  startSec?: number | null,
+  seqIndex?: number | null,
+): string {
+  const ts = formatTimestamp(startSec);
+  if (ts) return ts;
+  if (seqIndex !== null && seqIndex !== undefined && seqIndex >= 0) {
+    return `#${seqIndex + 1}`;
+  }
+  const match = code.match(/\d+/);
+  if (match) {
+    return `#${Number.parseInt(match[0], 10)}`;
+  }
+  return '#';
+}
+
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
   const date = new Date(iso);

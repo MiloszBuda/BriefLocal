@@ -7,8 +7,9 @@ import type {
   MinutesDocument,
   RoleComparisonResponse,
   RoleProfile,
+  Utterance,
 } from '../types/api';
-import { formatDateTime } from '../utils/format';
+import { formatCitationLabel, formatDateTime } from '../utils/format';
 
 interface RoleCompareModalProps {
   open: boolean;
@@ -87,6 +88,14 @@ export function RoleCompareModal({
     () => new Set((comparison?.only_b_bullets ?? []).map((b) => b.id)),
     [comparison],
   );
+
+  const utteranceMap = useMemo(() => {
+    const map = new Map<string, Utterance>();
+    for (const u of meeting.utterances ?? []) {
+      map.set(u.utterance_code, u);
+    }
+    return map;
+  }, [meeting.utterances]);
 
   if (!open) return null;
 
@@ -225,6 +234,7 @@ export function RoleCompareModal({
                 side="A"
                 roleName={comparison.run_a.role_name}
                 doc={comparison.run_a.edited_minutes ?? comparison.run_a.generated_minutes}
+                utteranceMap={utteranceMap}
                 uniqueIds={onlyAIds}
                 sharedCodes={sharedCodeSet}
               />
@@ -232,6 +242,7 @@ export function RoleCompareModal({
                 side="B"
                 roleName={comparison.run_b.role_name}
                 doc={comparison.run_b.edited_minutes ?? comparison.run_b.generated_minutes}
+                utteranceMap={utteranceMap}
                 uniqueIds={onlyBIds}
                 sharedCodes={sharedCodeSet}
               />
@@ -247,12 +258,14 @@ function CompareColumn({
   side,
   roleName,
   doc,
+  utteranceMap,
   uniqueIds,
   sharedCodes,
 }: {
   side: 'A' | 'B';
   roleName: string;
   doc: MinutesDocument;
+  utteranceMap: Map<string, Utterance>;
   uniqueIds: Set<string>;
   sharedCodes: Set<string>;
 }) {
@@ -328,11 +341,36 @@ function CompareColumn({
                           </span>
                         ) : null}
                       </div>
-                      {(b.utterance_codes ?? []).length > 0 && (
-                        <div className="mt-1.5 font-mono text-[10px] text-[var(--ink-muted)]">
-                          {(b.utterance_codes ?? []).map((c) => `[${c}]`).join(' ')}
-                        </div>
-                      )}
+                      {(() => {
+                        const labels =
+                          b.source_spans && b.source_spans.length > 0
+                            ? b.source_spans.map((s) => {
+                                const utt = utteranceMap.get(s.utterance_code);
+                                return formatCitationLabel(
+                                  s.utterance_code,
+                                  s.start_sec ?? utt?.start_sec,
+                                  utt?.seq_index,
+                                );
+                              })
+                            : (b.utterance_codes ?? []).map((c) => {
+                                const utt = utteranceMap.get(c);
+                                return formatCitationLabel(c, utt?.start_sec, utt?.seq_index);
+                              });
+                        const uniqueLabels = Array.from(new Set(labels));
+                        if (uniqueLabels.length === 0) return null;
+                        return (
+                          <div className="mt-1.5 flex items-center flex-wrap gap-1.5">
+                            {uniqueLabels.map((lbl) => (
+                              <span
+                                key={lbl}
+                                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]"
+                              >
+                                {lbl}
+                              </span>
+                            ))}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}

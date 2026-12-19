@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import re
+
 from backend.app.models.schemas import BulletItem, MinutesDocument
+
+_DIGITS_RE = re.compile(r"\d+")
 
 
 def format_timestamp(seconds: float | None) -> str:
@@ -17,25 +21,41 @@ def format_timestamp(seconds: float | None) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+def _fallback_index_label(utterance_code: str) -> str:
+    """Convert an internal code like ``U008`` into a clean human index like ``#8``."""
+    match = _DIGITS_RE.search(utterance_code)
+    if match:
+        return f"#{int(match.group(0))}"
+    cleaned = utterance_code.strip().strip("[]")
+    return f"#{cleaned}" if cleaned else "#"
+
+
 def format_citations(item: BulletItem) -> str:
-    """Render citation chips like ``[U001 00:12]`` from source spans or utterance codes."""
+    """Render clean citation chips like ``[03:25]`` (or ``[#8]`` when no timestamp exists)."""
     if item.source_spans:
         chips: list[str] = []
-        seen: set[str] = set()
+        seen_codes: set[str] = set()
+        seen_chips: set[str] = set()
         for span in item.source_spans:
-            if span.utterance_code in seen:
+            if span.utterance_code in seen_codes:
                 continue
-            seen.add(span.utterance_code)
+            seen_codes.add(span.utterance_code)
             ts = format_timestamp(span.start_sec)
-            chips.append(f"[{span.utterance_code} {ts}]" if ts else f"[{span.utterance_code}]")
+            chip = f"[{ts}]" if ts else f"[{_fallback_index_label(span.utterance_code)}]"
+            if chip not in seen_chips:
+                seen_chips.add(chip)
+                chips.append(chip)
         return " ".join(chips)
 
     if item.utterance_codes:
-        seen_codes: list[str] = []
+        chips = []
+        seen_chips = set()
         for code in item.utterance_codes:
-            if code not in seen_codes:
-                seen_codes.append(code)
-        return " ".join(f"[{code}]" for code in seen_codes)
+            chip = f"[{_fallback_index_label(code)}]"
+            if chip not in seen_chips:
+                seen_chips.add(chip)
+                chips.append(chip)
+        return " ".join(chips)
 
     return ""
 

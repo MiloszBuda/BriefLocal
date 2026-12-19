@@ -17,8 +17,8 @@ import type {
   Utterance,
 } from '../types/api';
 import {
+  formatCitationLabel,
   formatScore,
-  formatTimestamp,
   INCLUSION_REASON_LABELS,
   VERIFICATION_LABELS,
 } from '../utils/format';
@@ -188,11 +188,11 @@ export function MinutesPane({
 
       {/* Editorial Document Body */}
       <div className="flex-1 overflow-y-auto px-7 py-6 space-y-8">
-        {/* 01. Executive Summary */}
+        {/* Executive Summary */}
         <section>
           <div className="flex items-baseline justify-between border-b border-[var(--border-strong)] pb-2 mb-3">
             <h3 className="font-mono text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-secondary)]">
-              01 · Podsumowanie wykonawcze
+              Podsumowanie wykonawcze
             </h3>
             <span className="font-mono text-[11px] text-[var(--ink-muted)]">{doc.role_name}</span>
           </div>
@@ -210,9 +210,8 @@ export function MinutesPane({
           )}
         </section>
 
-        {/* 02. For You [Role] */}
+        {/* For You [Role] */}
         <BulletSection
-          number="02"
           title={`Dla Ciebie · ${doc.role_name}`}
           highlightLeft
           items={doc.for_you}
@@ -229,9 +228,8 @@ export function MinutesPane({
           onAdd={() => addBullet('for_you', 'discussion_point')}
         />
 
-        {/* 03. Decisions */}
+        {/* Decisions */}
         <BulletSection
-          number="03"
           title="Decyzje"
           items={doc.decisions}
           emptyText="Nie odnotowano formalnych decyzji."
@@ -247,12 +245,12 @@ export function MinutesPane({
           onAdd={() => addBullet('decisions', 'decision')}
         />
 
-        {/* 04. Action Items */}
+        {/* Action Items */}
         <section>
           <div className="flex items-center justify-between border-b border-[var(--border-strong)] pb-2 mb-3">
             <div className="flex items-baseline gap-2.5">
               <h3 className="font-mono text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-secondary)]">
-                04 · Zadania
+                Zadania
               </h3>
               <span className="font-mono text-[11px] text-[var(--ink-muted)]">
                 {doc.action_items.length}
@@ -404,9 +402,8 @@ export function MinutesPane({
           )}
         </section>
 
-        {/* 05. Risks & Open Questions */}
+        {/* Risks & Open Questions */}
         <BulletSection
-          number="05"
           title="Ryzyka i pytania otwarte"
           items={doc.risks_and_questions}
           emptyText="Brak zgłoszonych ryzyk i pytań otwartych."
@@ -422,9 +419,8 @@ export function MinutesPane({
           onAdd={() => addBullet('risks_and_questions', 'risk')}
         />
 
-        {/* 06. Other Topics */}
+        {/* Other Topics */}
         <BulletSection
-          number="06"
           title="Pozostałe tematy"
           items={doc.other_topics}
           emptyText="Brak pozostałych wątków pobocznych."
@@ -445,7 +441,6 @@ export function MinutesPane({
 }
 
 interface BulletSectionProps {
-  number: string;
   title: string;
   highlightLeft?: boolean;
   items: BulletItem[];
@@ -463,7 +458,6 @@ interface BulletSectionProps {
 }
 
 function BulletSection({
-  number,
   title,
   highlightLeft,
   items,
@@ -484,7 +478,7 @@ function BulletSection({
       <div className="flex items-center justify-between border-b border-[var(--border-strong)] pb-2 mb-3">
         <div className="flex items-baseline gap-2.5">
           <h3 className="font-mono text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-secondary)]">
-            {number} · {title}
+            {title}
           </h3>
           <span className="font-mono text-[11px] text-[var(--ink-muted)]">{items.length}</span>
         </div>
@@ -652,16 +646,26 @@ function BulletMetaFooter({
 }) {
   const spans =
     bullet.source_spans && bullet.source_spans.length > 0
-      ? bullet.source_spans.map((s) => ({
-          code: s.utterance_code,
-          ts: formatTimestamp(s.start_sec ?? utteranceMap.get(s.utterance_code)?.start_sec),
-          speaker: s.speaker || utteranceMap.get(s.utterance_code)?.speaker || '',
-        }))
-      : (bullet.utterance_codes ?? []).map((code) => ({
-          code,
-          ts: formatTimestamp(utteranceMap.get(code)?.start_sec),
-          speaker: utteranceMap.get(code)?.speaker || '',
-        }));
+      ? bullet.source_spans.map((s) => {
+          const utt = utteranceMap.get(s.utterance_code);
+          return {
+            code: s.utterance_code,
+            label: formatCitationLabel(
+              s.utterance_code,
+              s.start_sec ?? utt?.start_sec,
+              utt?.seq_index,
+            ),
+            speaker: s.speaker || utt?.speaker || '',
+          };
+        })
+      : (bullet.utterance_codes ?? []).map((code) => {
+          const utt = utteranceMap.get(code);
+          return {
+            code,
+            label: formatCitationLabel(code, utt?.start_sec, utt?.seq_index),
+            speaker: utt?.speaker || '',
+          };
+        });
 
   const hasWarningNote =
     Boolean(bullet.verification_note) &&
@@ -676,29 +680,28 @@ function BulletMetaFooter({
   return (
     <div className="mt-2 space-y-2">
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        {/* Clickable Citation Chips */}
+        {/* Clickable Citation Chips — clean timestamp only (or #N if no timestamp) */}
         <div className="flex items-center flex-wrap gap-1.5">
-          {spans.map((span) => (
-            <button
-              key={span.code}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onClickCitations([span.code]);
-              }}
-              title={
-                span.speaker
-                  ? `Przejdź do wypowiedzi ${span.code} (${span.speaker})`
-                  : `Przejdź do wypowiedzi ${span.code}`
-              }
-              className="citation-chip inline-flex items-center gap-1 px-1.5 py-0.5 font-mono text-[10px] font-semibold cursor-pointer"
-            >
-              <span>
-                [{span.code}
-                {span.ts ? ` ${span.ts}` : ''}]
-              </span>
-            </button>
-          ))}
+          {spans.map((span) => {
+            const detailSuffix = showDetails ? ` · ${span.code}` : '';
+            const tooltip = span.speaker
+              ? `Przejdź do wypowiedzi ${span.label} (${span.speaker})${detailSuffix}`
+              : `Przejdź do wypowiedzi ${span.label}${detailSuffix}`;
+            return (
+              <button
+                key={span.code}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClickCitations([span.code]);
+                }}
+                title={tooltip}
+                className="citation-chip inline-flex items-center gap-1 px-1.5 py-0.5 font-mono text-[10px] font-semibold cursor-pointer"
+              >
+                <span>{span.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Score Pill — ONLY visible when Szczegóły is toggled ON */}

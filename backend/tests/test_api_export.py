@@ -181,8 +181,12 @@ def test_export_markdown_polish_with_and_without_citations() -> None:
     assert "## Decyzje" in md_full
     assert "| Kto | Zadanie | Termin | Źródło |" in md_full
     assert r"Wdrożyć PgBouncer \| konfiguracja poolingu" in md_full
-    assert "[U001 00:12]" in md_full
-    assert "[U004 01:40]" in md_full
+    assert "[00:12]" in md_full
+    assert "[01:40]" in md_full
+    assert "[#6]" in md_full
+    assert "U001" not in md_full
+    assert "U004" not in md_full
+    assert "U006" not in md_full
     assert "`[Deep Scan]`" in md_full
     assert "⚠️ [Częściowo potwierdzone]" in md_full
     assert "❗ [Niepotwierdzone — wymaga sprawdzenia]" in md_full
@@ -192,7 +196,7 @@ def test_export_markdown_polish_with_and_without_citations() -> None:
     md_no_cites = export_markdown(doc, include_citations=False)
     assert "| Kto | Zadanie | Termin |" in md_no_cites
     assert "| Źródło |" not in md_no_cites
-    assert "[U001 00:12]" not in md_no_cites
+    assert "[00:12]" not in md_no_cites
 
 
 def test_export_docx_valid_zip_and_readable_by_python_docx() -> None:
@@ -210,7 +214,10 @@ def test_export_docx_valid_zip_and_readable_by_python_docx() -> None:
     assert "Decyzje" in all_paragraphs
     assert "Częściowo potwierdzone" in all_paragraphs
     assert "Wymaga sprawdzenia" in all_paragraphs
-    assert "[U001 00:12]" in all_paragraphs
+    assert "[00:12]" in all_paragraphs
+    assert "[#6]" in all_paragraphs
+    assert "U001" not in all_paragraphs
+    assert "U006" not in all_paragraphs
 
     # Expect metadata table + Action Items table
     assert len(parsed_docx.tables) == 2
@@ -221,7 +228,8 @@ def test_export_docx_valid_zip_and_readable_by_python_docx() -> None:
     assert row_values[0] == "Marek"
     assert "PgBouncer" in row_values[1]
     assert row_values[2] == "10 października"
-    assert "[U004 01:40]" in row_values[3]
+    assert "[01:40]" in row_values[3]
+    assert "U004" not in row_values[3]
 
 
 def test_export_json_utf8_and_metrics() -> None:

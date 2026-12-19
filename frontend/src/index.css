@@ -8,43 +8,40 @@
     --font-mono: "Cascadia Code", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
     /* Default Light: Apricot-Red (Morela i Czerwień) */
-    --bg-base: #F7EFE2;
-    --bg-gradient: radial-gradient(ellipse 46% 52% at 14% 18%, rgba(241, 220, 167, 0.96) 0%, rgba(241, 220, 167, 0) 70%),
-      radial-gradient(ellipse 42% 48% at 16% 82%, rgba(200, 55, 45, 0.44) 0%, rgba(200, 55, 45, 0) 68%),
-      radial-gradient(ellipse 52% 54% at 62% 20%, rgba(236, 199, 142, 0.78) 0%, rgba(236, 199, 142, 0) 70%),
-      radial-gradient(ellipse 46% 52% at 88% 76%, rgba(223, 81, 59, 0.36) 0%, rgba(223, 81, 59, 0) 68%);
-    --accent: #B93127;
-    --accent-rgb: 185, 49, 39;
+    --bg-base: #FDF8EE;
+    --dot-color: #D9382E;
+    --accent: #C43026;
+    --accent-rgb: 196, 48, 38;
     --accent-fg: #FFFFFF;
-    --sidebar-scrim: rgba(247, 239, 226, 0.28);
-    --canvas-veil: rgba(248, 244, 238, 0.68);
+    --sidebar-scrim: linear-gradient(180deg, rgba(253, 248, 238, 0.78) 0%, rgba(253, 248, 238, 0.44) 48%, rgba(253, 248, 238, 0.72) 100%);
+    --canvas-veil: rgba(253, 248, 238, 0.65);
 
     /* 100% Opaque Swiss Editorial Matte Surfaces (Light) */
-    --surface: #FDFCFB;
-    --surface-subtle: #F4F1EB;
-    --surface-hover: #ECE7DF;
-    --ink: #151518;
-    --ink-secondary: #43413E;
-    --ink-muted: #706D68;
-    --border-strong: rgba(26, 26, 29, 0.22);
-    --border-subtle: rgba(26, 26, 29, 0.11);
+    --surface: #FFFEFB;
+    --surface-subtle: #F7F4EC;
+    --surface-hover: #EFECE2;
+    --ink: #161514;
+    --ink-secondary: #44413D;
+    --ink-muted: #706C66;
+    --border-strong: rgba(26, 24, 22, 0.14);
+    --border-subtle: rgba(26, 24, 22, 0.08);
 
     /* Neutral Editorial Ink Primary CTA */
-    --cta-bg: #151518;
-    --cta-bg-hover: #2C2C32;
-    --cta-fg: #FDFCFB;
+    --cta-bg: #161514;
+    --cta-bg-hover: #2E2C2A;
+    --cta-fg: #FFFEFB;
   }
 
   .dark {
     /* 100% Opaque Swiss Editorial Matte Surfaces (Dark) */
-    --surface: #161619;
-    --surface-subtle: #1E1E23;
-    --surface-hover: #25252C;
+    --surface: #1A1A1F;
+    --surface-subtle: #222228;
+    --surface-hover: #2A2A32;
     --ink: #F4F3F0;
     --ink-secondary: #B8B7C0;
     --ink-muted: #84838E;
-    --border-strong: rgba(255, 255, 255, 0.16);
-    --border-subtle: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --border-subtle: rgba(255, 255, 255, 0.08);
 
     /* Neutral Editorial Ink Primary CTA (Inverted in Dark) */
     --cta-bg: #F4F3F0;
@@ -72,30 +69,17 @@
   }
 }
 
-/* Continuous viewport-anchored point gradient layer shared across sidebar & main canvas */
-.point-gradient-backdrop {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  background-color: var(--bg-base);
-  background-image: var(--bg-gradient);
-  background-repeat: no-repeat;
-  background-size: 100% 100%;
-  transition: background-color 220ms ease;
-}
-
-/* Crisp sidebar revealing the unblurred point gradient with minimal contrast scrim */
+/* Crisp sidebar revealing the unblurred halftone dots with subtle legibility scrim */
 .sidebar-surface {
-  background-color: var(--sidebar-scrim);
+  background: var(--sidebar-scrim);
   border-right: 1px solid var(--border-strong);
 }
 
-/* Main workspace veil: blurred & slightly desaturated over the exact same continuous gradient */
+/* Main workspace veil: soft blur & gentle desaturation over the exact same continuous halftone canvas */
 .workspace-veil {
   background-color: var(--canvas-veil);
-  backdrop-filter: blur(28px) saturate(0.72);
-  -webkit-backdrop-filter: blur(28px) saturate(0.72);
+  backdrop-filter: blur(8px) saturate(0.78);
+  -webkit-backdrop-filter: blur(8px) saturate(0.78);
 }
 
 /* Swiss Editorial 100% opaque matte card */

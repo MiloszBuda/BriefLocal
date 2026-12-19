@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from './api/client';
+import { HalftoneBackdrop } from './components/HalftoneBackdrop';
 import { Sidebar, type NavTab } from './components/Sidebar';
 import { ToastContainer, type ToastMessage } from './components/Toast';
 import { GlossaryPage } from './pages/GlossaryPage';
@@ -168,11 +169,12 @@ export function App() {
   const [activeRun, setActiveRun] = useState<MinutesRunDetail | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  // Apply active point-gradient palette and persist preferences
+  const activePalette = darkMode
+    ? getDarkPalette(darkPaletteId)
+    : getLightPalette(lightPaletteId);
+
+  // Apply active halftone palette and persist preferences
   useEffect(() => {
-    const activePalette = darkMode
-      ? getDarkPalette(darkPaletteId)
-      : getLightPalette(lightPaletteId);
     applyPaletteToRoot(activePalette);
     try {
       localStorage.setItem(STORAGE_KEYS.theme, darkMode ? 'dark' : 'light');
@@ -181,7 +183,7 @@ export function App() {
     } catch {
       // ignore storage errors
     }
-  }, [darkMode, lightPaletteId, darkPaletteId]);
+  }, [activePalette, darkMode, lightPaletteId, darkPaletteId]);
 
   useEffect(() => {
     try {
@@ -288,8 +290,8 @@ export function App() {
 
   return (
     <div className="relative min-h-screen flex text-[var(--ink)]">
-      {/* Shared viewport-anchored continuous point-gradient layer */}
-      <div className="point-gradient-backdrop" aria-hidden="true" />
+      {/* Shared viewport-anchored continuous crisp halftone dot gradient layer */}
+      <HalftoneBackdrop palette={activePalette} />
 
       <Sidebar
         activeTab={activeTab}

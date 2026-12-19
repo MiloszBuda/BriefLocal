@@ -359,7 +359,7 @@ async def _run_llm_faithfulness_stage2(
             if isinstance(bullet, ActionItem):
                 extra = f" | owner={bullet.owner or '-'} | deadline={bullet.deadline or '-'}"
             blocks.append(
-                f"Bullet id={bullet.id}: {bullet.text}{extra}\n"
+                f"Bullet id={bullet.id} | type={bullet.fact_type}: {bullet.text}{extra}\n"
                 f"Cited utterances:\n" + "\n".join(cited_lines)
             )
 
@@ -375,6 +375,15 @@ async def _run_llm_faithfulness_stage2(
                     "or nuance) is imprecise or weakly implied.\n"
                     "- `unsupported`: contradicts the cited utterances or invents unsupported "
                     "claims.\n"
+                    "Special rule for `open_question` and `risk` bullets:\n"
+                    "- An `open_question` or `risk` bullet is `supported` if the cited utterance "
+                    "raises, asks, or mentions that question/concern — it does NOT need to contain "
+                    "an answer or resolution.\n"
+                    "Note formatting rules:\n"
+                    "- Write `note` in the SAME language as the bullet (`Polish` for Polish "
+                    "bullets, `English` for English bullets) in at most 1 concise sentence "
+                    "(under 20 words).\n"
+                    "- Leave `note` empty when `status` is `supported`.\n"
                     "Return JSON with `judgments`: list of `{bullet_id, status, note}`."
                 ),
             },

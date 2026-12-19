@@ -1,10 +1,12 @@
+import { useEffect, useRef } from 'react';
 import { Check, Moon, RefreshCw, Server, Sun } from 'lucide-react';
+import { drawHalftonePattern } from '../components/HalftoneBackdrop';
 import {
   DARK_PALETTES,
   LIGHT_PALETTES,
   type DarkPaletteId,
+  type HalftonePalette,
   type LightPaletteId,
-  type PointGradientPalette,
 } from '../themes/palettes';
 import type { HealthResponse, ModelsConfigResponse } from '../types/api';
 import { getShortModelLabel } from '../utils/format';
@@ -61,7 +63,7 @@ export function SettingsPage({
                 Wygląd i palety
               </h3>
               <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                Wybierz tryb kolorystyczny oraz ciągły gradient punktowy tła.
+                Wybierz tryb kolorystyczny oraz ciągły gradient rastrowy (halftone) tła.
               </p>
             </div>
 
@@ -289,17 +291,36 @@ export function SettingsPage({
 }
 
 interface PaletteCardProps {
-  palette: PointGradientPalette;
+  palette: HalftonePalette;
   selected: boolean;
   activeNow: boolean;
   onSelect: () => void;
 }
 
 function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProps) {
+  const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const isLight = palette.mode === 'light';
-  const cardSurface = isLight ? '#FDFCFB' : '#161619';
-  const cardBorder = isLight ? 'rgba(26,26,29,0.22)' : 'rgba(255,255,255,0.18)';
-  const cardText = isLight ? '#151518' : '#F4F3F0';
+  const cardSurface = isLight ? '#FFFEFB' : '#1A1A1F';
+  const cardBorder = isLight ? 'rgba(26,24,22,0.16)' : 'rgba(255,255,255,0.16)';
+  const cardText = isLight ? '#161514' : '#F4F3F0';
+
+  useEffect(() => {
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    const width = 220;
+    const height = 84;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawHalftonePattern(ctx, width, height, palette, {
+      spacing: 5.5,
+      minRadius: 0.35,
+      maxRadius: 2.35,
+    });
+  }, [palette]);
 
   return (
     <button
@@ -315,20 +336,22 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
         boxShadow: activeNow ? '0 0 0 1px var(--accent)' : undefined,
       }}
     >
-      {/* Live miniature continuous point-gradient + matte card preview */}
+      {/* Live miniature continuous halftone dot-gradient + matte card preview */}
       <div
         className="relative h-20 w-full overflow-hidden border-b border-[var(--border-subtle)]"
-        style={{
-          backgroundColor: palette.base,
-          backgroundImage: palette.gradient,
-        }}
+        style={{ backgroundColor: palette.base }}
       >
+        <canvas
+          ref={previewCanvasRef}
+          aria-hidden="true"
+          className="absolute inset-0 w-full h-full block pointer-events-none"
+        />
         <div className="absolute inset-0 flex">
-          {/* Left: crisp sidebar strip revealing full gradient */}
+          {/* Left: crisp sidebar strip revealing sharp halftone dots */}
           <div
-            className="w-[30%] h-full border-r p-2 flex flex-col justify-between"
+            className="w-[32%] h-full border-r p-2 flex flex-col justify-between"
             style={{
-              backgroundColor: palette.sidebarScrim,
+              background: palette.sidebarScrim,
               borderColor: cardBorder,
             }}
           >
@@ -351,12 +374,12 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
             />
           </div>
 
-          {/* Right: frosted blurred canvas veil + opaque matte card */}
+          {/* Right: softly veiled workspace + opaque matte card */}
           <div
             className="flex-1 h-full p-2.5 flex items-center justify-center"
             style={{
               backgroundColor: palette.canvasVeil,
-              backdropFilter: 'blur(8px) saturate(0.75)',
+              backdropFilter: 'blur(3px) saturate(0.8)',
             }}
           >
             <div
@@ -408,11 +431,18 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
       <div className="p-2.5 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-[var(--ink)] truncate">{palette.name}</span>
-          <span
-            className="h-2.5 w-2.5 rounded-[1px] shrink-0 border border-black/15"
-            style={{ backgroundColor: palette.accent }}
-            title={`Akcent ${palette.accent}`}
-          />
+          <span className="flex items-center gap-1 shrink-0">
+            <span
+              className="h-2.5 w-2.5 rounded-[1px] border border-black/15"
+              style={{ backgroundColor: palette.base }}
+              title={`Tło ${palette.base}`}
+            />
+            <span
+              className="h-2.5 w-2.5 rounded-full border border-black/15"
+              style={{ backgroundColor: palette.dotColor }}
+              title={`Kropki ${palette.dotColor}`}
+            />
+          </span>
         </div>
         <p className="text-[11px] text-[var(--ink-muted)] leading-snug line-clamp-1">
           {palette.subtitle}

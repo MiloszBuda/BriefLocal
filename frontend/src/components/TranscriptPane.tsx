@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Filter, Search, X } from 'lucide-react';
 import type { Utterance } from '../types/api';
-import { formatTimestamp, getSpeakerColor, getSpeakerInitials } from '../utils/format';
+import {
+  formatCitationLabel,
+  getSpeakerColor,
+  getSpeakerInitials,
+} from '../utils/format';
 
 interface TranscriptPaneProps {
   utterances: Utterance[];
@@ -23,6 +27,25 @@ export function TranscriptPane({
   const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
   const highlightedSet = useMemo(() => new Set(highlightedCodes), [highlightedCodes]);
+
+  const utteranceByCode = useMemo(() => {
+    const map = new Map<string, Utterance>();
+    for (const u of utterances) {
+      map.set(u.utterance_code, u);
+    }
+    return map;
+  }, [utterances]);
+
+  const highlightedLabel = useMemo(
+    () =>
+      highlightedCodes
+        .map((code) => {
+          const u = utteranceByCode.get(code);
+          return formatCitationLabel(code, u?.start_sec, u?.seq_index);
+        })
+        .join(', '),
+    [highlightedCodes, utteranceByCode],
+  );
 
   const speakers = useMemo(() => {
     const seen = new Set<string>();
@@ -83,7 +106,7 @@ export function TranscriptPane({
               onClick={onClearHighlight}
               className="citation-chip inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[10px] font-semibold cursor-pointer"
             >
-              <span>{highlightedCodes.join(', ')}</span>
+              <span>{highlightedLabel}</span>
               <X className="h-3 w-3" />
             </button>
           )}
@@ -96,7 +119,7 @@ export function TranscriptPane({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Szukaj w transkrypcji lub po kodzie (np. U004)..."
+              placeholder="Szukaj w transkrypcji lub po mówcy..."
               className="editorial-input w-full pl-8 pr-7 py-1.5 text-xs"
             />
             {searchQuery && (
@@ -145,11 +168,12 @@ export function TranscriptPane({
           filteredUtterances.map((u) => {
             const isHighlighted = highlightedSet.has(u.utterance_code);
             const colors = getSpeakerColor(u.speaker);
-            const ts = formatTimestamp(u.start_sec);
+            const timeLabel = formatCitationLabel(u.utterance_code, u.start_sec, u.seq_index);
 
             return (
               <div
                 key={u.utterance_code}
+                data-utterance-code={u.utterance_code}
                 ref={(el) => {
                   if (el) {
                     itemRefs.current.set(u.utterance_code, el);
@@ -184,29 +208,23 @@ export function TranscriptPane({
                       {u.speaker}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {ts && (
-                      <span className="font-mono text-[10px] text-[var(--ink-muted)]">{ts}</span>
-                    )}
-                    <span
-                      className="rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] font-semibold border"
-                      style={
-                        isHighlighted
-                          ? {
-                              backgroundColor: 'var(--accent)',
-                              borderColor: 'var(--accent)',
-                              color: 'var(--accent-fg)',
-                            }
-                          : {
-                              backgroundColor: 'var(--surface-subtle)',
-                              borderColor: 'var(--border-subtle)',
-                              color: 'var(--ink-secondary)',
-                            }
-                      }
-                    >
-                      {u.utterance_code}
-                    </span>
-                  </div>
+                  <span
+                    className={`font-mono text-[10px] shrink-0 ${
+                      isHighlighted
+                        ? 'rounded-[2px] px-1.5 py-0.5 font-semibold'
+                        : 'text-[var(--ink-muted)]'
+                    }`}
+                    style={
+                      isHighlighted
+                        ? {
+                            backgroundColor: 'var(--accent)',
+                            color: 'var(--accent-fg)',
+                          }
+                        : undefined
+                    }
+                  >
+                    {timeLabel}
+                  </span>
                 </div>
                 <p className="text-xs leading-relaxed text-[var(--ink-secondary)] whitespace-pre-wrap pl-7">
                   {highlightSearchMatch(u.text, searchQuery)}

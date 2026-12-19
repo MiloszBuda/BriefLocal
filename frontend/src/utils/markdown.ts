@@ -1,16 +1,30 @@
 import type { BulletItem, MinutesDocument } from '../types/api';
-import { formatTimestamp } from './format';
+import { formatCitationLabel } from './format';
 
 function formatCitations(bullet: BulletItem): string {
   if (bullet.source_spans && bullet.source_spans.length > 0) {
-    const chips = bullet.source_spans.map((span) => {
-      const ts = formatTimestamp(span.start_sec);
-      return ts ? `[${span.utterance_code} ${ts}]` : `[${span.utterance_code}]`;
-    });
-    return ` ${chips.join(' ')}`;
+    const chips: string[] = [];
+    const seen = new Set<string>();
+    for (const span of bullet.source_spans) {
+      const label = formatCitationLabel(span.utterance_code, span.start_sec);
+      if (!seen.has(label)) {
+        seen.add(label);
+        chips.push(`[${label}]`);
+      }
+    }
+    return chips.length > 0 ? ` ${chips.join(' ')}` : '';
   }
   if (bullet.utterance_codes && bullet.utterance_codes.length > 0) {
-    return ` ${bullet.utterance_codes.map((c) => `[${c}]`).join(' ')}`;
+    const chips: string[] = [];
+    const seen = new Set<string>();
+    for (const code of bullet.utterance_codes) {
+      const label = formatCitationLabel(code);
+      if (!seen.has(label)) {
+        seen.add(label);
+        chips.push(`[${label}]`);
+      }
+    }
+    return chips.length > 0 ? ` ${chips.join(' ')}` : '';
   }
   return '';
 }

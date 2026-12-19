@@ -216,7 +216,7 @@ export function UploadPanel({
   };
 
   return (
-    <div className={`max-w-3xl mx-auto py-12 px-6 ${sidebarCollapsed ? 'pl-16' : ''}`}>
+    <div className={`max-w-5xl mx-auto py-10 px-8 ${sidebarCollapsed ? 'pl-16' : ''}`}>
       {/* Minimalist Editorial Header */}
       <div className="flex items-baseline justify-between gap-4 mb-6">
         <h2 className="text-2xl font-semibold tracking-tight text-[var(--ink)]">
@@ -252,7 +252,7 @@ export function UploadPanel({
 
       {/* Single Opaque Matte Composer Panel */}
       <form onSubmit={handleSubmit} className="editorial-card">
-        <div className="p-6 space-y-5">
+        <div className="p-7 sm:p-8 space-y-6">
           {/* Meeting Title */}
           <div>
             <label
@@ -309,7 +309,7 @@ export function UploadPanel({
                 onDragLeave={() => setDragActive(false)}
                 onDrop={handleDrop}
                 onClick={() => fileInputRef.current?.click()}
-                className="flex flex-col items-center justify-center rounded-[2px] border border-dashed px-6 py-12 text-center transition cursor-pointer"
+                className="flex flex-col items-center justify-center rounded-[2px] border border-dashed px-6 py-14 min-h-[260px] text-center transition cursor-pointer"
                 style={{
                   borderColor: dragActive
                     ? 'var(--accent)'
@@ -350,7 +350,7 @@ export function UploadPanel({
             ) : (
               <div>
                 <textarea
-                  rows={10}
+                  rows={13}
                   value={text}
                   onChange={(e) => setText(e.target.value)}
                   placeholder={`[00:00:15] Anna: Zaczynamy przegląd sprintu...\n[00:00:42] Marek: Wdrożyliśmy nową wersję API...`}
@@ -366,7 +366,7 @@ export function UploadPanel({
         </div>
 
         {/* Unified Bottom Control Bar */}
-        <div className="px-6 py-3.5 border-t border-[var(--border-strong)] bg-[var(--surface-subtle)] flex items-center justify-between gap-2.5 flex-wrap">
+        <div className="px-7 sm:px-8 py-4 border-t border-[var(--border-strong)] bg-[var(--surface-subtle)] flex items-center justify-between gap-2.5 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap flex-1 min-w-0">
             {/* Role Select — ONLY role names */}
             <select
