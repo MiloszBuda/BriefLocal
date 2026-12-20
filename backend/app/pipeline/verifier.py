@@ -19,9 +19,273 @@ from backend.app.models.schemas import (
     VerificationStatus,
 )
 
-_NUMBER_TOKEN_RE = re.compile(r"\b\d+(?:[.,:/-]\d+)*%?\b")
+_NUMBER_TOKEN_RE = re.compile(r"\b\d+(?:[.,:/-]\d+)*(?:%|\b)")
 _WORD_RE = re.compile(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+")
 _CODE_CLEAN_RE = re.compile(r"U\d{3,4}", flags=re.IGNORECASE)
+
+_WRITTEN_NUMBER_WORDS: dict[str, frozenset[str]] = {
+    "1": frozenset(
+        {
+            "jeden",
+            "jedna",
+            "jedno",
+            "jednego",
+            "jednej",
+            "jednym",
+            "jedną",
+            "pierwszy",
+            "pierwsza",
+            "pierwsze",
+            "pierwszego",
+            "pierwszej",
+            "pierwszym",
+            "pierwszą",
+            "one",
+            "first",
+        }
+    ),
+    "2": frozenset(
+        {
+            "dwa",
+            "dwie",
+            "dwóch",
+            "dwoch",
+            "dwu",
+            "dwóm",
+            "dwom",
+            "dwoma",
+            "dwiema",
+            "dwoje",
+            "dwojga",
+            "drugi",
+            "druga",
+            "drugie",
+            "drugiego",
+            "drugiej",
+            "drugim",
+            "drugą",
+            "two",
+            "second",
+        }
+    ),
+    "3": frozenset(
+        {
+            "trzy",
+            "trzech",
+            "trzem",
+            "trzema",
+            "troje",
+            "trojga",
+            "trzeci",
+            "trzecia",
+            "trzecie",
+            "trzeciego",
+            "trzeciej",
+            "trzecim",
+            "trzecią",
+            "three",
+            "third",
+        }
+    ),
+    "4": frozenset(
+        {
+            "cztery",
+            "czterech",
+            "czterem",
+            "czterema",
+            "czworo",
+            "czwarty",
+            "czwarta",
+            "czwarte",
+            "czwartego",
+            "czwartej",
+            "czwartym",
+            "czwartą",
+            "four",
+            "fourth",
+        }
+    ),
+    "5": frozenset(
+        {
+            "pięć",
+            "piec",
+            "pięciu",
+            "pieciu",
+            "pięcioma",
+            "piecioma",
+            "piąty",
+            "piaty",
+            "piąta",
+            "piata",
+            "piąte",
+            "piate",
+            "piątego",
+            "piatego",
+            "piątej",
+            "piatej",
+            "piątym",
+            "piatym",
+            "piątą",
+            "five",
+            "fifth",
+        }
+    ),
+    "6": frozenset(
+        {
+            "sześć",
+            "szesc",
+            "sześciu",
+            "szesciu",
+            "sześcioma",
+            "szescioma",
+            "szósty",
+            "szosty",
+            "szósta",
+            "szosta",
+            "szóste",
+            "szoste",
+            "szóstego",
+            "szostego",
+            "szóstej",
+            "szostej",
+            "szóstym",
+            "szostym",
+            "szóstą",
+            "six",
+            "sixth",
+        }
+    ),
+    "7": frozenset(
+        {
+            "siedem",
+            "siedmiu",
+            "siedmioma",
+            "siódmy",
+            "siodmy",
+            "siódma",
+            "siodma",
+            "siódme",
+            "siodme",
+            "siódmego",
+            "siodmego",
+            "siódmej",
+            "siodmej",
+            "siódmym",
+            "siodmym",
+            "siódmą",
+            "seven",
+            "seventh",
+        }
+    ),
+    "8": frozenset(
+        {
+            "osiem",
+            "ośmiu",
+            "osmiu",
+            "ośmioma",
+            "osmioma",
+            "ósmy",
+            "osmy",
+            "ósma",
+            "osma",
+            "ósme",
+            "osme",
+            "ósmego",
+            "osmego",
+            "ósmej",
+            "osmej",
+            "ósmym",
+            "osmym",
+            "ósmą",
+            "eight",
+            "eighth",
+        }
+    ),
+    "9": frozenset(
+        {
+            "dziewięć",
+            "dziewiec",
+            "dziewięciu",
+            "dziewieciu",
+            "dziewięcioma",
+            "dziewiecioma",
+            "dziewiąty",
+            "dziewiaty",
+            "dziewiąta",
+            "dziewiata",
+            "dziewiąte",
+            "dziewiate",
+            "dziewiątego",
+            "dziewiatego",
+            "dziewiątej",
+            "dziewiatej",
+            "dziewiątym",
+            "dziewiatym",
+            "dziewiątą",
+            "nine",
+            "ninth",
+        }
+    ),
+    "10": frozenset(
+        {
+            "dziesięć",
+            "dziesiec",
+            "dziesięciu",
+            "dziesieciu",
+            "dziesięcioma",
+            "dziesiecioma",
+            "dziesiąty",
+            "dziesiaty",
+            "dziesiąta",
+            "dziesiata",
+            "dziesiąte",
+            "dziesiate",
+            "dziesiątego",
+            "dziesiatego",
+            "dziesiątej",
+            "dziesiatej",
+            "dziesiątym",
+            "dziesiatym",
+            "dziesiątą",
+            "ten",
+            "tenth",
+        }
+    ),
+    "11": frozenset(
+        {
+            "jedenaście",
+            "jedenascie",
+            "jedenastu",
+            "jedenastoma",
+            "jedenasty",
+            "jedenasta",
+            "jedenaste",
+            "jedenastego",
+            "jedenastej",
+            "jedenastym",
+            "jedenastą",
+            "eleven",
+            "eleventh",
+        }
+    ),
+    "12": frozenset(
+        {
+            "dwanaście",
+            "dwanascie",
+            "dwunastu",
+            "dwunastoma",
+            "dwunasty",
+            "dwunasta",
+            "dwunaste",
+            "dwunastego",
+            "dwunastej",
+            "dwunastym",
+            "dwunastą",
+            "twelve",
+            "twelfth",
+        }
+    ),
+}
 
 _GENERIC_OWNERS = frozenset(
     {
@@ -237,7 +501,9 @@ def _extract_numeric_tokens(text: str) -> list[str]:
 
 def _number_appears_in_source(token: str, source_text: str) -> bool:
     source_norm = source_text.lower()
-    tok_lower = token.lower()
+    tok_lower = token.lower().strip()
+    if not tok_lower:
+        return True
     if tok_lower in source_norm:
         return True
     # Compare digits-only / comma-vs-dot variants (e.g. "20,5" vs "20.5", "50 000" vs "50000")
@@ -247,7 +513,32 @@ def _number_appears_in_source(token: str, source_text: str) -> bool:
         return True
     compact_source = re.sub(r"[\s_]+", "", source_norm)
     compact_tok = re.sub(r"[\s_]+", "", tok_lower)
-    return compact_tok in compact_source
+    if compact_tok in compact_source:
+        return True
+
+    # Percentage tokens (e.g. "42%", "3,1%") also match numeric core in "42 procent" / "18 percent"
+    core = tok_lower[:-1].strip() if tok_lower.endswith("%") else tok_lower
+    if tok_lower.endswith("%") and core:
+        core_variants = {
+            core,
+            core.replace(",", "."),
+            core.replace(".", ","),
+        }
+        for variant in core_variants:
+            if re.search(rf"(?<!\d){re.escape(variant)}(?!\d)", source_norm):
+                return True
+        compact_core = re.sub(r"[\s_]+", "", core)
+        if re.search(rf"(?<!\d){re.escape(compact_core)}(?!\d)", compact_source):
+            return True
+
+    # Written-out Polish & English cardinal/ordinal numbers for 1..12
+    written_forms = _WRITTEN_NUMBER_WORDS.get(core)
+    if written_forms:
+        source_words = set(_WORD_RE.findall(source_norm))
+        if written_forms & source_words:
+            return True
+
+    return False
 
 
 def _owner_appears_in_sources(owner: str, cited_utts: Sequence[Utterance]) -> bool:
@@ -275,8 +566,11 @@ def _owner_appears_in_sources(owner: str, cited_utts: Sequence[Utterance]) -> bo
 def _verify_single_bullet_stage1(
     bullet: BulletItem,
     utt_map: dict[str, Utterance],
+    *,
+    output_language: str = "en",
 ) -> tuple[BulletItem, int]:
     """Deterministic Stage 1 grounding and entity/number/date verification for one bullet."""
+    is_pl = output_language.lower().startswith("pl")
     valid_codes: list[str] = []
     invalid_codes: list[str] = []
     seen_valid: set[str] = set()
@@ -310,11 +604,18 @@ def _verify_single_bullet_stage1(
         )
 
     if not valid_codes:
-        note = (
-            f"Invalid utterance citations: {', '.join(invalid_codes)}."
-            if invalid_codes
-            else "Missing utterance citations."
-        )
+        if is_pl:
+            note = (
+                f"Nieprawidłowe cytowania źródłowe: {', '.join(invalid_codes)}."
+                if invalid_codes
+                else "Brak cytowań źródłowych."
+            )
+        else:
+            note = (
+                f"Invalid utterance citations: {', '.join(invalid_codes)}."
+                if invalid_codes
+                else "Missing utterance citations."
+            )
         updated = bullet.model_copy(
             update={
                 "utterance_codes": [],
@@ -327,7 +628,10 @@ def _verify_single_bullet_stage1(
 
     issues: list[str] = []
     if invalid_codes:
-        issues.append(f"Removed invalid citations: {', '.join(invalid_codes)}")
+        if is_pl:
+            issues.append(f"Usunięto nieprawidłowe cytowania: {', '.join(invalid_codes)}")
+        else:
+            issues.append(f"Removed invalid citations: {', '.join(invalid_codes)}")
 
     source_text = " ".join(f"{u.speaker}: {u.text}" for u in cited_utts)
     check_text = bullet.text
@@ -342,11 +646,22 @@ def _verify_single_bullet_stage1(
         if not _number_appears_in_source(tok, source_text)
     ]
     if unmatched_nums:
-        issues.append(f"Unmatched numeric/date values: {', '.join(unmatched_nums[:4])}")
+        if is_pl:
+            issues.append(
+                f"Niepotwierdzona wartość lub data w cytowanym fragmencie: "
+                f"{', '.join(unmatched_nums[:4])}"
+            )
+        else:
+            issues.append(f"Unmatched numeric/date values: {', '.join(unmatched_nums[:4])}")
 
     if isinstance(bullet, ActionItem) and bullet.owner:
         if not _owner_appears_in_sources(bullet.owner, cited_utts):
-            issues.append(f"Owner '{bullet.owner}' not found in cited utterances")
+            if is_pl:
+                issues.append(
+                    f"Właściciel '{bullet.owner}' nie występuje w cytowanych wypowiedziach"
+                )
+            else:
+                issues.append(f"Owner '{bullet.owner}' not found in cited utterances")
 
     if issues:
         status: VerificationStatus = "partial"
@@ -445,7 +760,11 @@ def ground_and_verify_deterministic(
         nonlocal invalid_removed
         verified: list[Any] = []
         for item in items:
-            updated, bad_cnt = _verify_single_bullet_stage1(item, utt_map)
+            updated, bad_cnt = _verify_single_bullet_stage1(
+                item,
+                utt_map,
+                output_language=doc.output_language,
+            )
             invalid_removed += bad_cnt
             verified.append(updated)
         return verified

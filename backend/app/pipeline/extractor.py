@@ -186,6 +186,12 @@ _DEADLINE_PATTERNS: tuple[re.Pattern[str], ...] = (
         r")(?:\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?\b",
         flags=re.IGNORECASE,
     ),
+    # Standalone PL/EN relative day fallback: "dziś", "dzisiaj", "jutro", "today", "tomorrow"
+    re.compile(
+        r"\b(?:dziś|dzis|dzisiaj|jutro|today|tomorrow)"
+        r"(?:\s+(?:do\s+)?(?:godz\.?\s*)?\d{1,2}(?::\d{2})?)?\b",
+        flags=re.IGNORECASE,
+    ),
 )
 
 
@@ -499,6 +505,51 @@ def _extract_month_quarter_tags(text: str | None) -> set[str]:
     return tags
 
 
+_CALENDAR_YEAR_RE = re.compile(r"\b(20\d{2})\b")
+_QUARTER_YEAR_RE = re.compile(
+    r"\bQ([1-4])\s+(20\d{2})(?:\s+roku\b|\s+r\.)?",
+    flags=re.IGNORECASE,
+)
+_PL_NEXT_YEAR_HINTS = (
+    "przyszłego roku",
+    "przyszlego roku",
+    "przyszłym roku",
+    "przyszlym roku",
+    "przyszły rok",
+    "przyszly rok",
+)
+
+
+def _sanitize_invented_years(
+    content: str,
+    deadline: str | None,
+    source_text: str,
+) -> tuple[str, str | None]:
+    """Strip or rewrite LLM-invented calendar years (20xx) absent from ``source_text``."""
+    source_years = set(_CALENDAR_YEAR_RE.findall(source_text))
+    source_lower = source_text.lower()
+
+    clean_deadline = deadline
+    if clean_deadline:
+        deadline_years = _CALENDAR_YEAR_RE.findall(clean_deadline)
+        if any(year not in source_years for year in deadline_years):
+            clean_deadline = None
+
+    def _replace_quarter_year(match: re.Match[str]) -> str:
+        quarter = match.group(1)
+        year = match.group(2)
+        if year in source_years:
+            return match.group(0)
+        if any(hint in source_lower for hint in _PL_NEXT_YEAR_HINTS):
+            return f"Q{quarter} przyszłego roku"
+        if "next year" in source_lower:
+            return f"Q{quarter} next year"
+        return f"Q{quarter}"
+
+    clean_content = _QUARTER_YEAR_RE.sub(_replace_quarter_year, content)
+    return clean_content, clean_deadline
+
+
 def _clear_conflicting_decision_deadline(content: str, deadline: str | None) -> str | None:
     """Drop a decision's ``deadline`` if it contradicts a month/quarter already in ``content``."""
     if not deadline:
@@ -673,13 +724,15 @@ def extract_action_owner_and_deadline(
     *,
     speaker: str | None = None,
     utterance_text: str = "",
+    known_owner: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Conservatively infer missing action_item ``owner`` and ``deadline`` from text/quote."""
-    owner: str | None = None
-    for source in (content, quote):
-        owner = _extract_owner_from_text(source)
-        if owner:
-            break
+    owner: str | None = known_owner
+    if owner is None:
+        for source in (content, quote):
+            owner = _extract_owner_from_text(source)
+            if owner:
+                break
 
     if owner is None and speaker:
         clean_speaker = _normalize_optional_str(speaker)
@@ -828,6 +881,9 @@ async def extract_chunk_facts(
         "na sekundę' without naming what client, contract, or system it refers to.\n"
         "- IMPORTANT: Match the transcript's language verbatim — if the transcript is in Polish, "
         "write every `content` and `deadline` in Polish (do NOT translate to English).\n"
+        "- NEVER invent calendar years (like 2023, 2024, 2025) or ISO dates (YYYY-MM-DD) that do "
+        "NOT appear verbatim in the transcript; keep relative dates verbatim (e.g. 'Q1 przyszłego "
+        "roku', 'dziś', 'jutro', 'do piątku').\n"
         "- Cite ONLY utterance codes that appear verbatim in this chunk.\n"
         "- Rate `base_global_importance` in [0.0, 1.0]: decisions/critical actions ~0.85-0.95, "
         "major risks & key business/technical metrics ~0.75-0.90, minor individual logistics "
@@ -876,6 +932,10 @@ async def extract_chunk_facts(
             content = _strip_decision_prefix(content)
         owner = _normalize_optional_str(raw.owner)
         deadline = _normalize_optional_str(raw.deadline)
+        cited_source_text = (
+            " ".join(chunk_speakers[c][1] for c in codes if c in chunk_speakers) or chunk.text
+        )
+        content, deadline = _sanitize_invented_years(content, deadline, cited_source_text)
         if raw.fact_type == "decision":
             deadline = _clear_conflicting_decision_deadline(content, deadline)
         if raw.fact_type == "action_item" and (owner is None or deadline is None):
@@ -887,9 +947,14 @@ async def extract_chunk_facts(
                 quote,
                 speaker=speaker_name,
                 utterance_text=utt_text,
+                known_owner=owner,
             )
             owner = owner or inferred_owner
-            deadline = deadline or inferred_deadline
+            if deadline is None and inferred_deadline is not None:
+                _, inferred_deadline = _sanitize_invented_years(
+                    "", inferred_deadline, cited_source_text
+                )
+                deadline = inferred_deadline
         content = _clean_first_person_phrasing(content)
         importance = max(0.0, min(1.0, float(raw.base_global_importance)))
         extracted.append(

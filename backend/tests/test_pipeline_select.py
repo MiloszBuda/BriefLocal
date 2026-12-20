@@ -49,6 +49,7 @@ from backend.app.pipeline.verifier import (
     _BatchVerificationResult,
     _BulletJudgment,
     _content_overlap_score,
+    _number_appears_in_source,
     ground_and_verify_deterministic,
     verify_minutes_document,
 )
@@ -1702,6 +1703,112 @@ async def test_verifier_stage2_prompt_includes_open_question_rule() -> None:
     assert by_id["r-1"].verification_note is None
     assert metrics["supported_count"] == 2
     assert metrics["partial_count"] == 0
+
+
+def test_verifier_percentage_written_numbers_and_localized_stage1_notes() -> None:
+    # Direct helper checks for % -> procent/percent and Polish/English written-out 1..12
+    assert _number_appears_in_source("42%", "42 procent użytkowników odpada w onboardingu.") is True
+    assert _number_appears_in_source("3,1%", "Churn spadł do 3.1 procenta w tym kwartale.") is True
+    assert _number_appears_in_source("18%", "MRR increased by 18 percent quarter over quarter.")
+    assert _number_appears_in_source("2", "W minionym miesiącu były dwa większe incydenty.")
+    assert _number_appears_in_source("2", "Drugiego dnia uruchomiliśmy migrację.") is True
+    assert _number_appears_in_source("3", "W trzecim kwartale wdrożymy nową wersję.") is True
+    assert _number_appears_in_source("12", "We onboarded twelve enterprise clients.") is True
+    assert _number_appears_in_source("2024", "Przesuwamy na Q1 przyszłego roku.") is False
+    assert _number_appears_in_source("2%", "W 2024 roku startujemy.") is False
+
+    utts = [
+        Utterance(
+            utterance_code="U001",
+            seq_index=0,
+            speaker="Anna",
+            start_char=0,
+            end_char=80,
+            text=(
+                "Aż 42 procent użytkowników odpada na trzecim kroku onboardingu, "
+                "churn to 3,1 procenta."
+            ),
+        ),
+        Utterance(
+            utterance_code="U002",
+            seq_index=1,
+            speaker="Marek",
+            start_char=81,
+            end_char=160,
+            text="Mieliśmy dwa większe incydenty na produkcji w tym miesiącu.",
+        ),
+    ]
+
+    # Polish doc: valid %, written numbers -> supported; real mismatches -> Polish Stage 1 notes
+    pl_doc = MinutesDocument(
+        meeting_title="PayFlow Sync",
+        role_name="Product Manager",
+        output_language="pl",
+        executive_summary="Podsumowanie.",
+        decisions=[
+            BulletItem(
+                id="b-pct-written",
+                text="42% użytkowników odpada na kroku 3 onboardingu (churn 3,1%).",
+                fact_type="metric",
+                utterance_codes=["U001"],
+            ),
+            BulletItem(
+                id="b-two-inc",
+                text="W tym miesiącu wystąpiły 2 większe incydenty na produkcji.",
+                fact_type="risk",
+                utterance_codes=["U002"],
+            ),
+            BulletItem(
+                id="b-bad-year",
+                text="Redesign wizarda przesunięty na Q1 2024.",
+                fact_type="decision",
+                utterance_codes=["U001"],
+            ),
+            BulletItem(
+                id="b-missing-cite",
+                text="Brak cytowania.",
+                fact_type="decision",
+                utterance_codes=[],
+            ),
+        ],
+        action_items=[
+            ActionItem(
+                id="a-bad-owner",
+                text="Sprawdzić incydenty na produkcji.",
+                owner="Zygmunt",
+                task="Sprawdzić incydenty na produkcji",
+                utterance_codes=["U002"],
+            ),
+        ],
+    )
+
+    verified_pl, _ = ground_and_verify_deterministic(pl_doc, utts)
+    dec_pl = {b.id: b for b in verified_pl.decisions}
+    assert dec_pl["b-pct-written"].verification_status == "supported"
+    assert dec_pl["b-pct-written"].verification_note is None
+    assert dec_pl["b-two-inc"].verification_status == "supported"
+    assert dec_pl["b-two-inc"].verification_note is None
+
+    assert dec_pl["b-bad-year"].verification_status == "partial"
+    assert dec_pl["b-bad-year"].verification_note == (
+        "Niepotwierdzona wartość lub data w cytowanym fragmencie: 2024."
+    )
+    assert dec_pl["b-missing-cite"].verification_status == "unsupported"
+    assert dec_pl["b-missing-cite"].verification_note == "Brak cytowań źródłowych."
+    assert verified_pl.action_items[0].verification_status == "partial"
+    assert verified_pl.action_items[0].verification_note == (
+        "Właściciel 'Zygmunt' nie występuje w cytowanych wypowiedziach."
+    )
+
+    # English document preserves English Stage 1 notes
+    en_doc = pl_doc.model_copy(update={"output_language": "en"})
+    verified_en, _ = ground_and_verify_deterministic(en_doc, utts)
+    dec_en = {b.id: b for b in verified_en.decisions}
+    assert dec_en["b-bad-year"].verification_note == "Unmatched numeric/date values: 2024."
+    assert dec_en["b-missing-cite"].verification_note == "Missing utterance citations."
+    assert verified_en.action_items[0].verification_note == (
+        "Owner 'Zygmunt' not found in cited utterances."
+    )
 
 
 # ---------------------------------------------------------------------------

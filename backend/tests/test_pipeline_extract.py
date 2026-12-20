@@ -30,6 +30,7 @@ from backend.app.pipeline.extractor import (
     _clear_conflicting_decision_deadline,
     _has_ungrounded_metric_number,
     _normalize_optional_str,
+    _sanitize_invented_years,
     _strip_decision_prefix,
     build_deterministic_quote,
     extract_action_owner_and_deadline,
@@ -1177,3 +1178,98 @@ async def test_reducer_merges_adjacent_stub_and_soft_weekday_same_topic_actions(
     assert "PgBouncer" in by_owner["Marek"].content
     assert by_owner["Kasia"].utterance_codes == ["U024", "U049"]
     assert by_owner["Anna"].utterance_codes == ["U024", "U049"]
+
+
+@pytest.mark.asyncio
+async def test_extractor_sanitizes_invented_calendar_years_and_recovers_relative_deadline() -> None:
+    # Direct helper checks for _sanitize_invented_years
+    pl_content, pl_dl = _sanitize_invented_years(
+        "Redesign wizarda onboardingu przesunięty na Q1 2024.",
+        "Q1 2024",
+        "Redesign wizarda onboardingu przesuwamy na Q1 przyszłego roku.",
+    )
+    assert pl_content == "Redesign wizarda onboardingu przesunięty na Q1 przyszłego roku."
+    assert pl_dl is None
+
+    en_content, _ = _sanitize_invented_years(
+        "Onboarding wizard redesign moved to Q1 2024.",
+        None,
+        "We are moving the onboarding wizard redesign to Q1 next year.",
+    )
+    assert en_content == "Onboarding wizard redesign moved to Q1 next year."
+
+    stripped_content, _ = _sanitize_invented_years(
+        "Redesign wizarda przesunięty na Q2 2024.",
+        None,
+        "Redesign wizarda przesuwamy na Q2.",
+    )
+    assert stripped_content == "Redesign wizarda przesunięty na Q2."
+
+    kept_content, kept_dl = _sanitize_invented_years(
+        "Wdrożenie KSeF zaplanowane na Q1 2026.",
+        "Q1 2026",
+        "Wdrożenie KSeF planujemy na Q1 2026.",
+    )
+    assert kept_content == "Wdrożenie KSeF zaplanowane na Q1 2026."
+    assert kept_dl == "Q1 2026"
+
+    _, iso_dl = _sanitize_invented_years(
+        "Kasia wysyła prośbę do NovaMart.",
+        "2023-10-05",
+        "Kasia wysyła dziś prośbę do NovaMart.",
+    )
+    assert iso_dl is None
+
+    # End-to-end chunk extraction: Q1 2024 -> Q1 przyszłego roku; 2023-10-05 -> "dziś"
+    chunk = Chunk(
+        chunk_index=0,
+        utterance_codes=["U014", "U049"],
+        text=(
+            "[U014] Anna: Redesign wizarda onboardingu przesuwamy na Q1 przyszłego roku.\n"
+            "[U049] Anna: Piotr do wtorku zamyka dyżur on-call i wysyła mi dane. "
+            "Kasia wysyła dziś prośbę do NovaMart o wymogi prawne faktur w Czechach. "
+            "Ja biorę na siebie rozmowę z CFO."
+        ),
+        token_estimate=85,
+    )
+
+    seen_sys_prompts: list[str] = []
+
+    def _handler(messages: list[dict[str, str]]) -> ChunkExtractionResponse:
+        seen_sys_prompts.append(messages[0]["content"])
+        return ChunkExtractionResponse(
+            facts=[
+                RawExtractedFact(
+                    fact_type="decision",
+                    content="Redesign wizarda onboardingu przesunięty na Q1 2024.",
+                    owner=None,
+                    deadline="Q1 2024",
+                    utterance_codes=["U014"],
+                    base_global_importance=0.88,
+                ),
+                RawExtractedFact(
+                    fact_type="action_item",
+                    content="Kasia wyśle prośbę do NovaMart o wymogi prawne faktur w Czechach.",
+                    owner="Kasia",
+                    deadline="2023-10-05",
+                    utterance_codes=["U049"],
+                    base_global_importance=0.86,
+                ),
+            ]
+        )
+
+    llm = MockLLMClient()
+    llm.register_handler(ChunkExtractionResponse, _handler)
+
+    facts = await extract_chunk_facts(chunk, glossary=[], llm=llm, model="qwen3:4b")
+    assert len(facts) == 2
+    assert "NEVER invent calendar years" in seen_sys_prompts[0]
+
+    dec = next(f for f in facts if f.fact_type == "decision")
+    assert dec.content == "Redesign wizarda onboardingu przesunięty na Q1 przyszłego roku."
+    assert "2024" not in dec.content
+    assert dec.deadline is None
+
+    act = next(f for f in facts if f.fact_type == "action_item")
+    assert act.owner == "Kasia"
+    assert act.deadline == "dziś"
