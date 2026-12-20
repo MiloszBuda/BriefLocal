@@ -2,7 +2,7 @@
 
 A **100% local, privacy-first Windows desktop, web, and CLI application** that transforms raw meeting transcripts (`.txt`, `.vtt`, `.srt`, `.docx`, or pasted text) **and audio/video recordings** (`.mp3`, `.wav`, `.m4a`, `.mp4`, `.webm`, `.ogg`, `.flac`) in **Polish, English, or mixed IT "Ponglish"** into structured, role-personalized meeting minutes with clickable transcript citations and two-stage hallucination verification.
 
-> Architectural specifications (Polish): [`docs/SPEC.md`](docs/SPEC.md) (v1 core pipeline) · [`docs/SPEC_V2.md`](docs/SPEC_V2.md) (v2 local Audio/Video ASR & Tauri v2 desktop app)
+> Architectural specifications: [`docs/SPEC.md`](docs/SPEC.md) (v1 core pipeline) · [`docs/SPEC_V2.md`](docs/SPEC_V2.md) (v2 local Audio/Video ASR & Tauri v2 desktop app)
 
 ---
 
@@ -11,7 +11,7 @@ A **100% local, privacy-first Windows desktop, web, and CLI application** that t
 Naive single-prompt LLM summarization breaks down on real meetings in three predictable ways:
 
 1. **Context degradation on long meetings:** stuffing a 45–60 minute transcript into a single prompt drops buried decisions, merges unrelated threads, and hits context/VRAM limits on consumer laptops and desktops (from CPU-only / integrated graphics to 4–8 GB VRAM GPUs).
-2. **Personalization vs. global coverage trade-off:** asking an LLM to *"summarize for a Developer"* or *"summarize for an Executive"* often causes it to drop critical global decisions, deadlines, or cross-team risks outside the narrow role prompt.
+2. **Personalization vs. global coverage trade-off:** asking an LLM to _"summarize for a Developer"_ or _"summarize for an Executive"_ often causes it to drop critical global decisions, deadlines, or cross-team risks outside the narrow role prompt.
 3. **Unverifiable hallucinations:** standard summaries rarely ground claims to exact speaker turns, making it hard to verify who owns an action item, whether a deadline was actually stated, or whether a metric was invented.
 
 **BriefLocal** solves all three by decoupling **local Whisper audio transcription** and **role-agnostic Map–Reduce fact extraction (cached in SQLite)** from **fast hybrid scoring, quota-based selection, and two-stage grounding verification**, all running strictly on localhost via **Ollama** and **`faster-whisper`**.
@@ -24,7 +24,7 @@ Naive single-prompt LLM summarization breaks down on real meetings in three pred
 - **Zero External Requests & Zero Telemetry:** No external CDNs, no Google Fonts, no analytics, and no telemetry packages in `pyproject.toml`, `frontend/package.json`, or `src-tauri/Cargo.toml`.
 - **Local Audio & Video Transcription (`faster-whisper`, v2):**
   - Drop **`.mp3`, `.wav`, `.m4a`, `.mp4`, `.webm`, `.ogg`, `.flac`** directly into the unified upload panel alongside text formats. Media decoding uses bundled **`PyAV`** — **no manual `ffmpeg.exe` installation required**.
-  - **2 ASR Profiles:** `small` (*default, ~500 MB — fast PL/EN*) and `large-v3-turbo` (*~1.6 GB `int8` — highest accuracy for Polish and IT Ponglish*), selectable in **Settings** and upload **Options**.
+  - **2 ASR Profiles:** `small` (_default, ~500 MB — fast PL/EN_) and `large-v3-turbo` (_~1.6 GB `int8` — highest accuracy for Polish and IT Ponglish_), selectable in **Settings** and upload **Options**.
   - **Auto CUDA/CPU Detection & 4 GB VRAM Handoff:** Automatically runs `int8_float16` on CUDA or falls back cleanly to CPU `int8`. Immediately after transcription finishes, the Whisper model is explicitly unloaded (`del model; gc.collect()`) before Ollama starts so ASR and LLM never compete for 4 GB VRAM.
   - **Zero Leftover Media & Instant Re-Summarization:** Temporary audio/video files are deleted immediately (`finally:`) once timestamped `U001..Un` utterances are persisted to SQLite. Switching roles or regenerating minutes never re-runs Whisper.
   - **One-Time Local Model Cache & Transcript Export:** Whisper weights download once into `whisper_cache/` (on first use or via the **Settings** pre-download button) and run 100% offline afterward. Export the generated timestamped transcript directly from Split-View as **`.txt`** or **`.vtt`**.
@@ -77,7 +77,7 @@ flowchart TD
    - `role_relevance` $\in [0, 1]$: blends `bge-m3` cosine similarity (`max_cos(focus_topics) - lambda * max_cos(deprioritize)`) with optional batched LLM role scoring (`w_emb=0.5`, `w_llm_role=0.5`).
 7. **Quota Selection (`backend/app/pipeline/selector.py`):** Guarantees all critical global items (`fact_type in role.always_include` and `global_importance >= 0.72`), fills the personalized **"For You"** quota (`role_relevance >= 0.55`), and tops up remaining high-importance items up to `role.max_bullets` without dropping global decisions.
 8. **Synthesis & 2-Stage Verification (`backend/app/pipeline/synthesizer.py`, `verifier.py`):**
-   - Synthesizes a 6-section `MinutesDocument` (*Executive Summary*, *For You*, *Decisions*, *Action Items*, *Risks & Open Questions*, *Other Topics*) using only selected facts.
+   - Synthesizes a 6-section `MinutesDocument` (_Executive Summary_, _For You_, _Decisions_, _Action Items_, _Risks & Open Questions_, _Other Topics_) using only selected facts.
    - **Stage 1 (Deterministic, ~0 ms):** Validates all `utterance_codes`, resolves exact `SourceSpan` character offsets and timestamps, checks numeric/date/owner grounding, and flags missing/invalid citations as `unsupported`.
    - **Stage 2 (Optional LLM Verifier):** Batched faithfulness check marking each bullet `supported`, `partial`, or `unsupported`. Enabling **Strict Mode** automatically drops `unsupported` bullets and logs `dropped_unsupported_count`.
 
@@ -89,50 +89,51 @@ flowchart TD
 
 BriefLocal automatically detects your local compute hardware 100% offline on startup (`GET/PUT/POST /api/hardware`) and adapts Ollama inference, embedding placement, and chunk sizes dynamically without restarting:
 
-| Hardware Tier | Detected Hardware | Chat `num_gpu` | `bge-m3` Embeddings | `num_ctx` / Chunk | Recommended Profile & ASR |
-|---|---|---|---|---|---|
-| `cpu_igpu` | CPU-only or integrated GPU (`< 3.5 GB` dGPU VRAM) | `0` (clean CPU + tuned `num_thread`) | CPU (`num_gpu=0`) | `3072` / `1100 tok` | `fast_4gb`, Fast mode, Whisper `small` |
-| `gpu_4gb` | Discrete GPU `3.5–5.5 GB` VRAM | `99` for `<= 3.1 GB` models (`4B`); auto-hybrid for `7B`/`8B` | CPU (`num_gpu=0`, zero VRAM eviction) | `4096` / `1350 tok` | `fast_4gb`, Fast mode, Whisper `small` |
-| `gpu_6_8gb` | Discrete GPU `5.5–10.5 GB` VRAM or Apple Silicon `8–15 GB` RAM | `99` up to `7B`/`8B` (`<= max(5.6, VRAM - 1.4 GB)`) | GPU when `>= 2.5 GB` headroom, else CPU | `6144` / `1600 tok` | `polish_7b`, Fast mode, Whisper `small` |
-| `gpu_12gb_plus` | Discrete GPU `>= 10.5 GB` VRAM or Apple Silicon `>= 16 GB` RAM | `99` (all models full GPU) | GPU (auto, zero eviction) | `8192` / `1800 tok` | `quality_8b`, Thorough mode, Whisper `large-v3-turbo` |
+| Hardware Tier   | Detected Hardware                                              | Chat `num_gpu`                                                | `bge-m3` Embeddings                     | `num_ctx` / Chunk   | Recommended Profile & ASR                             |
+| --------------- | -------------------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------- | ------------------- | ----------------------------------------------------- |
+| `cpu_igpu`      | CPU-only or integrated GPU (`< 3.5 GB` dGPU VRAM)              | `0` (clean CPU + tuned `num_thread`)                          | CPU (`num_gpu=0`)                       | `3072` / `1100 tok` | `fast_4gb`, Fast mode, Whisper `small`                |
+| `gpu_4gb`       | Discrete GPU `3.5–5.5 GB` VRAM                                 | `99` for `<= 3.1 GB` models (`4B`); auto-hybrid for `7B`/`8B` | CPU (`num_gpu=0`, zero VRAM eviction)   | `4096` / `1350 tok` | `fast_4gb`, Fast mode, Whisper `small`                |
+| `gpu_6_8gb`     | Discrete GPU `5.5–10.5 GB` VRAM or Apple Silicon `8–15 GB` RAM | `99` up to `7B`/`8B` (`<= max(5.6, VRAM - 1.4 GB)`)           | GPU when `>= 2.5 GB` headroom, else CPU | `6144` / `1600 tok` | `polish_7b`, Fast mode, Whisper `small`               |
+| `gpu_12gb_plus` | Discrete GPU `>= 10.5 GB` VRAM or Apple Silicon `>= 16 GB` RAM | `99` (all models full GPU)                                    | GPU (auto, zero eviction)               | `8192` / `1800 tok` | `quality_8b`, Thorough mode, Whisper `large-v3-turbo` |
 
 You can override the active tier anytime in **Settings → Profil sprzętowy i optymalizacja** (persisted in SQLite) or via the `SUMMARY_HARDWARE_OVERRIDE` environment variable.
 
 ### Local Ollama LLM & Embedding Profiles
 
-| Profile ID | Ollama Model | `num_ctx` | Est. VRAM | Best For |
-|---|---|---:|---|---|
-| `fast_4gb` *(default)* | `qwen3:4b` | `4096` | ~2.5–3.0 GB | Fast local inference on CPU / iGPU and 4 GB+ VRAM GPUs; sets `think: false` for fast JSON |
-| `polish_7b` | `hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M` | `4096` | ~4.5 GB | Dedicated Polish/Ponglish model comparison (Bielik 7B Q4) |
-| `quality_8b` | `qwen3:8b` | `6144` | ~5.2 GB | Higher synthesis quality and evaluation benchmarks on stronger GPUs |
-| *Embeddings* | `bge-m3` | — | ~1.2 GB | Multilingual embeddings across Polish, English, and IT Ponglish |
+| Profile ID             | Ollama Model                                                    | `num_ctx` | Est. VRAM   | Best For                                                                                  |
+| ---------------------- | --------------------------------------------------------------- | --------: | ----------- | ----------------------------------------------------------------------------------------- |
+| `fast_4gb` _(default)_ | `qwen3:4b`                                                      |    `4096` | ~2.5–3.0 GB | Fast local inference on CPU / iGPU and 4 GB+ VRAM GPUs; sets `think: false` for fast JSON |
+| `polish_7b`            | `hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M` |    `4096` | ~4.5 GB     | Dedicated Polish/Ponglish model comparison (Bielik 7B Q4)                                 |
+| `quality_8b`           | `qwen3:8b`                                                      |    `6144` | ~5.2 GB     | Higher synthesis quality and evaluation benchmarks on stronger GPUs                       |
+| _Embeddings_           | `bge-m3`                                                        |         — | ~1.2 GB     | Multilingual embeddings across Polish, English, and IT Ponglish                           |
 
 ### Local Whisper ASR Profiles (`faster-whisper`)
 
-| Profile ID | Model | Download Size | Compute Type | Best For |
-|---|---|---:|---|---|
-| `small` *(default)* | `small` | ~500 MB | CUDA `int8_float16` / CPU `int8` | Fast local transcription for Polish & English meetings |
-| `large-v3-turbo` | `large-v3-turbo` | ~1.6 GB | CUDA `int8_float16` / CPU `int8` | Highest transcription quality for Polish and mixed IT Ponglish |
+| Profile ID          | Model            | Download Size | Compute Type                     | Best For                                                       |
+| ------------------- | ---------------- | ------------: | -------------------------------- | -------------------------------------------------------------- |
+| `small` _(default)_ | `small`          |       ~500 MB | CUDA `int8_float16` / CPU `int8` | Fast local transcription for Polish & English meetings         |
+| `large-v3-turbo`    | `large-v3-turbo` |       ~1.6 GB | CUDA `int8_float16` / CPU `int8` | Highest transcription quality for Polish and mixed IT Ponglish |
 
 ### Built-In Role Presets (5 Presets + Custom CRUD)
 
-| Preset ID | Role Name | Focus Highlights | `detail_level` | `max_bullets` |
-|---|---|---|---:|---:|
-| `preset-pm` | Product Manager | Roadmap, priorities, user requirements, scope, release dates, customer feedback | `medium` | 14 |
-| `preset-dev` | Software Developer | Architecture, APIs, tech debt, bugs, technical requirements, deployment, estimates | `high` | 14 |
-| `preset-em` | Engineering Manager | Staffing, delivery risks, cross-team dependencies, velocity, blockers, timelines | `medium` | 12 |
-| `preset-sales` | Sprzedaż / Account Manager | Client requirements, budget, rollout dates, objections, competition, contract terms | `medium` | 12 |
-| `preset-exec` | Zarząd / Executive | Strategic goals, budget/ROI, major business risks, key milestones, high-level decisions | `low` | 10 |
+| Preset ID      | Role Name                  | Focus Highlights                                                                        | `detail_level` | `max_bullets` |
+| -------------- | -------------------------- | --------------------------------------------------------------------------------------- | -------------: | ------------: |
+| `preset-pm`    | Product Manager            | Roadmap, priorities, user requirements, scope, release dates, customer feedback         |       `medium` |            14 |
+| `preset-dev`   | Software Developer         | Architecture, APIs, tech debt, bugs, technical requirements, deployment, estimates      |         `high` |            14 |
+| `preset-em`    | Engineering Manager        | Staffing, delivery risks, cross-team dependencies, velocity, blockers, timelines        |       `medium` |            12 |
+| `preset-sales` | Sprzedaż / Account Manager | Client requirements, budget, rollout dates, objections, competition, contract terms     |       `medium` |            12 |
+| `preset-exec`  | Zarząd / Executive         | Strategic goals, budget/ROI, major business risks, key milestones, high-level decisions |          `low` |            10 |
 
 ---
 
 ## Quick Start (Web & CLI)
 
 ### Prerequisites
+
 - **Python 3.12 or 3.13** managed by [`uv`](https://docs.astral.sh/uv/) (pinned via `.python-version` to `3.13`)
 - **Node.js 20+** (for building the React/Vite frontend)
 - **Ollama** installed and running locally at `http://127.0.0.1:11434`
-- *(For desktop builds only)* **Rust toolchain (`cargo`/`rustc`)** and **Tauri v2 CLI** (`cargo install tauri-cli --version "^2"`)
+- _(For desktop builds only)_ **Rust toolchain (`cargo`/`rustc`)** and **Tauri v2 CLI** (`cargo install tauri-cli --version "^2"`)
 
 ### 1. Pull Local Models in Ollama
 
@@ -164,6 +165,7 @@ cd ..
 ```powershell
 .\scripts\start_local.ps1
 ```
+
 Verifies local Ollama connectivity (`127.0.0.1:11434`), builds `frontend/dist` if missing, and serves both the FastAPI REST/SSE API and compiled SPA at **`http://127.0.0.1:8000`**.
 
 ---
@@ -173,6 +175,7 @@ Verifies local Ollama connectivity (`127.0.0.1:11434`), builds `frontend/dist` i
 BriefLocal v2 includes a native Windows desktop shell in `src-tauri/` powered by **Tauri v2** and a standalone **PyInstaller** Python backend sidecar.
 
 ### Persistent Data Storage
+
 - **Desktop sidecar mode:** User database (`summary.db`) and local Whisper model cache (`whisper_cache/`) are stored in **`%APPDATA%\BriefLocal\`** (passed to the sidecar via `--data-dir`).
 - **Repo / CLI / Web mode:** Defaults to `data/summary.db` and `data/whisper_cache/` (configurable via `--data-dir` or `SUMMARY_DATA_DIR`).
 - **Ollama** remains an independent local service on `http://127.0.0.1:11434`; the in-app **Settings** page displays Ollama reachability and model `ollama pull` commands.
@@ -190,6 +193,7 @@ Pass `-UseBuiltFrontend` to launch the Tauri window against `frontend/dist` via 
 ### Production Windows Desktop Build (`.exe` + NSIS Installer)
 
 Runs the full 3-stage pipeline:
+
 1. Builds `frontend/dist` (`npm run build`)
 2. Syncs `uv sync --extra desktop` and compiles `backend/sidecar_entry.py` into `src-tauri/binaries/brieflocal-backend-x86_64-pc-windows-msvc.exe` via PyInstaller (`--onefile`, bundling `faster_whisper`, `ctranslate2`, `av`, `tokenizers`, `onnxruntime`, `docx`, and `uvicorn`)
 3. Runs `cargo tauri build` to produce `src-tauri/target/release/brieflocal-desktop.exe` and the per-user NSIS installer under `src-tauri/target/release/bundle/nsis/`
@@ -207,6 +211,7 @@ cargo install tauri-cli --version "^2"
 ## Usage
 
 ### Web & Desktop UI Workflow
+
 1. **Upload Text or Audio/Video:** Drag & drop `.txt`, `.vtt`, `.srt`, `.docx`, or audio/video (`.mp3`, `.wav`, `.m4a`, `.mp4`, `.webm`, `.ogg`, `.flac`), or paste raw text. Choose a role profile, Ollama model profile, Whisper ASR profile (for media files), output language (`auto` / `pl` / `en`), and optional toggles (**Role Deep Scan**, **LLM Verification**, **Strict Mode**, **Single-Prompt Baseline**).
 2. **Pre-Download Whisper Models (Optional):** In **Settings → Transkrypcja audio (Whisper)**, inspect active compute device (`CUDA` / `CPU`), local cache directory, and download `small` or `large-v3-turbo` once for 100% offline transcription.
 3. **Live SSE Progress:** Watch stage-by-stage progress (`Transcribing (mm:ss / mm:ss)` for audio/video → `Parsing → Chunking → Map → Reduce → Scoring → Synthesis → Verification`).
