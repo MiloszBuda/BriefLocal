@@ -1558,6 +1558,158 @@ async def test_synthesize_minutes_recovers_gracefully_on_validation_error() -> N
     assert doc.decisions[0].utterance_codes == ["U001"]
 
 
+def test_reconcile_rejects_multi_fact_glued_blobs_and_materializes_1_to_1() -> None:
+    role = _dev_role()
+    action_facts = [
+        SelectedFact(
+            fact=ExtractedFact(
+                id=f"f-act-{i}",
+                fact_type="action_item",
+                content=content,
+                owner=owner,
+                deadline=deadline,
+                topic_tags=["Q4"],
+                utterance_codes=[f"U00{i}"],
+            ),
+            global_importance=0.86,
+            role_relevance=0.70,
+            inclusion_reason="global_quota",
+            in_for_you=(i <= 2),
+            section_hint="action_items",
+        )
+        for i, (content, owner, deadline) in enumerate(
+            [
+                ("Marek rozpisze zadania na PgBouncer jutro.", "Marek", "jutro"),
+                ("Piotr ustali grafik dyżuru on-call do wtorku.", "Piotr", "do wtorku"),
+                ("Kasia napisze do NovaMart w sprawie faktur dziś.", "Kasia", "dziś"),
+                ("Tomek przygotuje listę quick-winów do piątku.", "Tomek", "do piątku"),
+                ("Anna potwierdzi budżet na replikę w czwartek.", "Anna", "w czwartek"),
+            ],
+            start=1,
+        )
+    ]
+    decision_facts = [
+        SelectedFact(
+            fact=ExtractedFact(
+                id="f-dec-1",
+                fact_type="decision",
+                content="Wdrażamy PgBouncer i replikę read-only przed końcem października.",
+                topic_tags=["PostgreSQL"],
+                utterance_codes=["U010"],
+            ),
+            global_importance=0.92,
+            role_relevance=0.88,
+            inclusion_reason="both",
+            in_for_you=True,
+            section_hint="decisions",
+        ),
+        SelectedFact(
+            fact=ExtractedFact(
+                id="f-dec-2",
+                fact_type="decision",
+                content="Pełny redesign wizarda przesuwamy na Q1 przyszłego roku.",
+                topic_tags=["onboarding"],
+                utterance_codes=["U011"],
+            ),
+            global_importance=0.89,
+            role_relevance=0.60,
+            inclusion_reason="global_quota",
+            in_for_you=False,
+            section_hint="decisions",
+        ),
+    ]
+    selected = [*action_facts, *decision_facts]
+
+    # Simulate an LLM gluing all 5 people's action items into one blob and both decisions into one
+    glued_payload = _SynthesizedMinutesPayload(
+        executive_summary="Zespół podsumował ustalenia oraz przypisał zadania na Q4.",
+        for_you=[
+            _SynthesizedBullet(
+                fact_ids=["F1", "F2", "F6"],
+                text="Glued blob combining Marek, Piotr, and PgBouncer decision.",
+            )
+        ],
+        decisions=[
+            _SynthesizedBullet(
+                fact_ids=["F6", "F7"],
+                text="Glued blob combining PgBouncer and onboarding wizard decisions.",
+            )
+        ],
+        action_items=[
+            _SynthesizedActionItem(
+                fact_ids=["F1", "F2", "F3", "F4", "F5"],
+                text=(
+                    "Marek rozpisze PgBouncer, Piotr ogarnie on-call, Kasia napisze do NovaMart, "
+                    "Tomek przygotuje quick-winy, a Anna potwierdzi budżet."
+                ),
+                owner="Marek",
+                deadline="jutro",
+            )
+        ],
+    )
+
+    doc = _reconcile_minutes_document(
+        glued_payload,
+        selected,
+        meeting_title="PayFlow Q4 Planning",
+        role=role,
+        output_language="pl",
+    )
+
+    # All glued blobs rejected and deterministically materialized 1:1!
+    assert len(doc.action_items) == 5
+    assert [a.owner for a in doc.action_items] == ["Marek", "Piotr", "Kasia", "Tomek", "Anna"]
+    assert all(len(a.utterance_codes) == 1 for a in doc.action_items)
+    assert all("Glued blob" not in b.text for b in (*doc.for_you, *doc.decisions))
+    assert len(doc.decisions) == 2
+    assert [b.utterance_codes for b in doc.decisions] == [["U010"], ["U011"]]
+    assert len(doc.for_you) == 3
+    assert [b.utterance_codes for b in doc.for_you] == [["U001"], ["U002"], ["U010"]]
+
+
+def test_derive_action_task_strips_dangling_trailing_prepositions() -> None:
+    assert (
+        _derive_action_task(
+            "Umówienie sync z liderem zespołu Data Science na",
+            "Anna",
+            None,
+        )
+        == "Umówienie sync z liderem zespołu Data Science"
+    )
+    assert (
+        _derive_action_task(
+            "Anna: Umówienie sync z liderem zespołu Data Science na jutro rano.",
+            "Anna",
+            "jutro rano",
+        )
+        == "Umówienie sync z liderem zespołu Data Science"
+    )
+    assert (
+        _derive_action_task(
+            "Kasia wyśle zaktualizowany harmonogram do piątku.",
+            "Kasia",
+            "piątku",
+        )
+        == "Wyśle zaktualizowany harmonogram"
+    )
+    assert (
+        _derive_action_task(
+            "Send updated rollout schedule by Friday.",
+            None,
+            "Friday",
+        )
+        == "Send updated rollout schedule"
+    )
+    assert (
+        _derive_action_task(
+            "Schedule architecture sync with Data Science lead on",
+            None,
+            None,
+        )
+        == "Schedule architecture sync with Data Science lead"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Stage 8: 2-Stage Verifier tests
 # ---------------------------------------------------------------------------

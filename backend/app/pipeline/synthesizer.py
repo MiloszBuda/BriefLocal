@@ -418,6 +418,11 @@ _FIRST_PERSON_TASK_PREFIX_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+_DANGLING_TRAILING_PREP_RE = re.compile(
+    r"(?:[\s,;:\-–—]+)(?:na|do|od|w|o|po|za|przed|by|on|for|at|to)[.!?,;:\-–—\s]*$",
+    flags=re.IGNORECASE,
+)
+
 
 def _derive_action_task(text: str, owner: str | None, deadline: str | None) -> str:
     """Cleanly strip leading owner prefix, 1st-person boilerplate, and trailing deadline."""
@@ -480,6 +485,17 @@ def _derive_action_task(text: str, owner: str | None, deadline: str | None) -> s
             ).strip()
             if len(stripped) >= 10 and len(stripped.split()) >= 2:
                 candidate = stripped
+
+    for _ in range(2):
+        stripped_prep = _DANGLING_TRAILING_PREP_RE.sub("", candidate, count=1).strip()
+        if (
+            stripped_prep != candidate
+            and len(stripped_prep) >= 8
+            and len(stripped_prep.split()) >= 2
+        ):
+            candidate = stripped_prep
+        else:
+            break
 
     candidate = candidate.strip().rstrip(",;:-–—").strip()
     if len(candidate) < 8:
@@ -885,7 +901,7 @@ def _reconcile_minutes_document(
         if _is_prompt_echo_or_placeholder(item.text, output_language):
             continue
         matched = _match_selected_facts(item, facts_by_id)
-        if not matched:
+        if not matched or len(matched) > 1:
             continue
         covered_for_you.update(sf.fact.id for sf in matched)
         for_you.append(_build_bullet_from_synth(item, f"b-fy-{len(for_you) + 1:02d}", matched))
@@ -895,7 +911,7 @@ def _reconcile_minutes_document(
         if _is_prompt_echo_or_placeholder(item.text, output_language):
             continue
         matched = _match_selected_facts(item, facts_by_id)
-        if not matched:
+        if not matched or len(matched) > 1:
             continue
         covered_decisions.update(sf.fact.id for sf in matched)
         decisions.append(
@@ -907,7 +923,7 @@ def _reconcile_minutes_document(
         if _is_prompt_echo_or_placeholder(item.text, output_language):
             continue
         matched = _match_selected_facts(item, facts_by_id)
-        if not matched:
+        if not matched or len(matched) > 1:
             continue
         covered_actions.update(sf.fact.id for sf in matched)
         action_items.append(
@@ -923,7 +939,7 @@ def _reconcile_minutes_document(
         if _is_prompt_echo_or_placeholder(item.text, output_language):
             continue
         matched = _match_selected_facts(item, facts_by_id)
-        if not matched:
+        if not matched or len(matched) > 1:
             continue
         covered_risks.update(sf.fact.id for sf in matched)
         risks_and_questions.append(
@@ -935,7 +951,7 @@ def _reconcile_minutes_document(
         if _is_prompt_echo_or_placeholder(item.text, output_language):
             continue
         matched = _match_selected_facts(item, facts_by_id)
-        if not matched:
+        if not matched or len(matched) > 1:
             continue
         covered_other.update(sf.fact.id for sf in matched)
         other_topics.append(
@@ -1060,10 +1076,11 @@ async def synthesize_minutes(
         "into action_items with explicit owner and deadline (use null only when absent from the "
         "fact); put risk and open_question facts into risks_and_questions; and put any remaining "
         "discussion_point or metric facts not already in for_you into other_topics.\n"
-        "Every bullet and action item MUST include non-empty fact_ids using the compact aliases "
-        "(e.g. F1, F2) from the source list. Keep every bullet `text` to ONE concise sentence "
-        "(under 22 words) so the JSON stays compact. Leave a section list empty if no facts "
-        "belong to it."
+        "STRICT 1:1 RULE: emit strictly ONE bullet or action item per source fact — "
+        "`fact_ids` MUST contain ONLY ONE compact alias (e.g. [\"F1\"]). NEVER merge "
+        "multiple facts or multiple people's action items into a single paragraph or bullet! "
+        "Keep every bullet `text` to ONE concise sentence (under 22 words) so the JSON stays "
+        "compact. Leave a section list empty if no facts belong to it."
     )
 
     user_prompt = (

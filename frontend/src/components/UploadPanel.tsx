@@ -208,7 +208,7 @@ export function UploadPanel({
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>('auto');
   const [asrProfile, setAsrProfile] = useState<ASRProfileId>(resolvedDefaultAsr);
-  const [fastSynthesis, setFastSynthesis] = useState(initialSpeedMode === 'fast');
+  const [fastSynthesis, setFastSynthesis] = useState(true);
   const [selectiveLlmVerification, setSelectiveLlmVerification] = useState(true);
   const [enableDeepScan, setEnableDeepScan] = useState(false);
   const [enableLlmVerification, setEnableLlmVerification] = useState(
@@ -250,7 +250,7 @@ export function UploadPanel({
       return 'fast';
     }
     if (
-      !fastSynthesis &&
+      fastSynthesis &&
       enableLlmScoring &&
       enableLlmVerification &&
       selectiveLlmVerification
@@ -279,7 +279,7 @@ export function UploadPanel({
       setStrictVerification(false);
       setSelectiveLlmVerification(true);
     } else {
-      setFastSynthesis(false);
+      setFastSynthesis(true);
       setEnableLlmScoring(true);
       setEnableLlmVerification(true);
       setSelectiveLlmVerification(true);
@@ -693,7 +693,7 @@ export function UploadPanel({
                         id: 'accurate',
                         label: 'Dokładny',
                         badge: null,
-                        subtitle: 'Pełna synteza i selektywna weryfikacja LLM',
+                        subtitle: 'Scoring LLM i selektywna weryfikacja faktów',
                       },
                     ] as const
                   ).map((opt) => {
