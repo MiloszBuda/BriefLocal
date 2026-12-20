@@ -1,74 +1,74 @@
-# Specyfikacja aplikacji: Lokalne, spersonalizowane streszczenia spotkań (Meeting Minutes)
+# Application Specification: Local, Role-Personalized Meeting Minutes (v1)
 
 > [!IMPORTANT]
-> Dokument stanowi uzgodnioną specyfikację architektoniczną i plan realizacji przed rozpoczęciem pisania kodu. Po akceptacji specyfikacji prace zostaną podzielone na niezależne strumienie i zrealizowane w trybie `/swarm`.
+> This document defines the architectural specification and implementation plan for v1 of the application (BriefLocal). Following approval, implementation was partitioned into independent workstreams and delivered in `/swarm` mode.
 
 ---
 
-## 1. Cel projektu i założenia kluczowe
+## 1. Project Goal & Key Principles
 
-- **Przeznaczenie:** projekt na studia / portfolio — kompletna, czysto zaprojektowana aplikacja z mierzalną ewaluacją (badania ablacyjne, porównanie baseline vs pipeline, porównanie modeli).
-- **100% lokalności i prywatności:**
-  - inferencja LLM i embeddingów wyłącznie przez lokalną **Ollamę** (`http://127.0.0.1:11434`),
-  - backend i frontend bindowane wyłącznie na `127.0.0.1`,
-  - brak zewnętrznych fontów/CDN-ów, brak telemetrii w bibliotekach i brak zapytań sieciowych w czasie pracy aplikacji.
-- **Środowisko docelowe (maszyna robocza):** ~14 GB RAM + **NVIDIA GTX 1650 (4 GB VRAM)** — pipeline musi działać sprawnie na tej konfiguracji, a jednocześnie pozwalać na przełączanie profili modeli na mocniejszym sprzęcie (8B/11B/24B+).
-- **Języki:** polski, angielski oraz mieszany („Ponglish” typowy dla spotkań IT); język wynikowych minutes konfigurowalny (`auto` = jak transkrypcja, `pl`, `en`).
-- **Zakres wejścia (v1):** wyłącznie transkrypcje tekstowe — wklejony tekst oraz pliki `.txt`, `.vtt` (Teams/Zoom), `.srt`, `.docx` z normalizacją mówców i znaczników czasu. Audio/ASR (`faster-whisper` + diaryzacja) oraz pakowanie w Tauri odkładamy świadomie do v2.
+- **Purpose:** academic / portfolio project — a complete, cleanly engineered application with measurable evaluation (ablation studies, baseline vs. pipeline comparison, and cross-model benchmarks).
+- **100% Local & Private Execution:**
+  - LLM and embedding inference run exclusively through local **Ollama** (`http://127.0.0.1:11434`),
+  - backend and frontend bind strictly to `127.0.0.1`,
+  - zero external fonts or CDNs, zero library telemetry, and zero outbound network requests during runtime.
+- **Target Hardware (Development Machine):** ~14 GB RAM + **NVIDIA GTX 1650 (4 GB VRAM)** — the pipeline must run reliably and responsively on this budget (including adaptive GPU/CPU hardware profiling and fast synthesis defaults), while supporting larger model profiles (8B/11B/24B+) on higher-end hardware.
+- **Languages:** Polish, English, and mixed ("Ponglish", typical for Polish IT meetings); output minutes language is configurable (`auto` = match transcript, `pl`, `en`).
+- **Input Scope (v1):** text transcripts only — pasted text plus `.txt`, `.vtt` (Teams/Zoom), `.srt`, and `.docx` files with speaker and timestamp normalization. Local audio/video ASR (`faster-whisper`) and Tauri desktop packaging are intentionally scoped to v2 (see `docs/SPEC_V2.md`).
 
 ---
 
-## 2. Architektura wysokopoziomowa
+## 2. High-Level Architecture
 
-Kluczową decyzją architektoniczną jest **rozdzielenie kosztownej ekstrakcji niezależnej od roli (cache w SQLite)** od **szybkiej personalizacji pod rolę**, uzupełnione o opcjonalny **Role Deep Scan** dla ukrytych/niszowych wątków danej roli.
+The core architectural decision is **decoupling expensive role-independent fact extraction (cached in SQLite)** from **fast role-specific personalization**, complemented by an optional **Role Deep Scan** for subtle or niche topics relevant to a specific role.
 
 ```mermaid
 flowchart TD
-    IN["Transkrypcja (.txt, .vtt, .srt, .docx, tekst)"] --> P1["1. Preprocessing i numeracja wypowiedzi U001..Un"]
-    P1 --> P2["2. Chunking (1.5-2.5k tok + overlap, granice mówców/tematów)"]
-    P2 --> P3["3. Ekstrakcja Map (LLM JSON Schema, temp 0.0-0.1)"]
-    P3 --> P4["4. Reduce: Embeddingi bge-m3 + klasteryzacja i scalanie duplikatów"]
-    P4 --> CACHE[("SQLite: Cache faktów spotkania + embeddingi chunków/faktów")]
+    IN["Transcript (.txt, .vtt, .srt, .docx, pasted text)"] --> P1["1. Preprocessing & Utterance Numbering U001..Un"]
+    P1 --> P2["2. Chunking (1.5-2.5k tokens + overlap, speaker/topic boundaries)"]
+    P2 --> P3["3. Map Extraction (LLM JSON Schema, temp 0.0-0.1)"]
+    P3 --> P4["4. Reduce: bge-m3 Embeddings + Clustering & Deduplication"]
+    P4 --> CACHE[("SQLite: Meeting Fact Cache + Chunk/Fact Embeddings")]
 
-    ROLE["Profil roli + Słowniczek"] --> DS{"Role Deep Scan włączony?"}
+    ROLE["Role Profile + Glossary"] --> DS{"Role Deep Scan enabled?"}
     CACHE --> DS
-    DS -- "Tak" --> DS_RUN["Wyszukanie top-K chunków (bge-m3) + celowana ekstrakcja niszowych faktów"]
-    DS_RUN --> POOL["Pula faktów bazowych + dodatkowych dla roli"]
-    DS -- "Nie" --> POOL
+    DS -- "Yes" --> DS_RUN["Retrieve top-K chunks (bge-m3) + targeted extraction of niche facts"]
+    DS_RUN --> POOL["Combined Base + Role Deep Scan Fact Pool"]
+    DS -- "No" --> POOL
 
-    POOL --> P5["5. Hybrydowy Scoring (global_importance + role_relevance)"]
-    P5 --> P6["6. Selekcja z kwotami (próg globalny + top N wg roli)"]
-    P6 --> P7["7. Synteza finalnych Minutes (stałe sekcje + cytowania U-ID)"]
-    P7 --> P8["8. Weryfikacja dwustopniowa (deterministyczna + opcjonalny LLM)"]
-    P8 --> OUT["UI Split-View / Porównanie 2 ról / Edycja ręczna / Eksport MD, DOCX, JSON"]
+    POOL --> P5["5. Hybrid Scoring (global_importance + role_relevance)"]
+    P5 --> P6["6. Quota Selection (global threshold + top N per role)"]
+    P6 --> P7["7. Final Minutes Synthesis (fixed sections + U-ID citations)"]
+    P7 --> P8["8. Two-Stage Verification (deterministic + optional LLM)"]
+    P8 --> OUT["Split-View UI / 2-Role Comparison / Manual Editing / Export MD, DOCX, JSON"]
 ```
 
-### Zarządzanie pamięcią 4 GB VRAM (GTX 1650)
+### 4 GB VRAM Memory Management (GTX 1650) & Adaptive Execution
 
-Aby uniknąć ciągłego przeładowywania modeli między VRAM i RAM (thrashing), pipeline działa **fazowo (wsadowo)**:
-1. **Faza LLM #1 (Map + Reduce + opcjonalny Deep Scan):** w VRAM pracuje tylko model czatowy (domyślnie ~4B, np. `qwen3:4b`, ~2.5–3.0 GB VRAM, `num_ctx=4096`–`6144`).
-2. **Faza Embeddingów (wsadowa):** pojedyncze wywołanie batch dla `bge-m3` (embeddingi chunków, faktów oraz `focus_topics`/`deprioritize` roli).
-3. **Faza LLM #2 (opcjonalny Scoring LLM + Synteza + opcjonalna Weryfikacja LLM):** ponowne użycie modelu czatowego na krótkim kontekście (wyłącznie wybrane fakty).
+To prevent model thrashing between VRAM and system RAM, the pipeline runs in **batched phases** and adapts execution to detected local hardware:
+1. **LLM Phase #1 (Map + Reduce + optional Deep Scan):** only the chat model occupies VRAM (default ~4B, e.g., `qwen3:4b`, ~2.5–3.0 GB VRAM, `num_ctx=4096`–`6144`, with automatic GPU layer offloading or CPU thread tuning based on detected VRAM/CPU).
+2. **Embedding Phase (Batched):** a single batched call to `bge-m3` computes embeddings for facts, role `focus_topics`/`deprioritize` phrases, and (on demand when Deep Scan is enabled) transcript chunks.
+3. **LLM Phase #2 (optional LLM Scoring + Synthesis + optional Selective LLM Verification):** reuses the chat model on compact context containing only selected facts. By default, **Fast Synthesis** materializes all structured sections deterministically 1:1 from verified facts and invokes one tiny LLM call solely for the executive summary, while **Selective LLM Verification** skips high-overlap verbatim bullets to minimize latency on 4 GB GPUs and CPUs.
 
 ---
 
-## 3. Stack technologiczny
+## 3. Technology Stack
 
-| Warstwa | Technologia | Uzasadnienie |
+| Layer | Technology | Rationale |
 |---|---|---|
-| Zarządzanie Pythonem | `uv` + `pyproject.toml`, Python **3.12** lub **3.13** | Stabilne prekompilowane koła (bez ryzyka problemów kompatybilności Pythona 3.14), powtarzalne `uv.lock` |
-| Backend API | **FastAPI** + Uvicorn + SSE (`text/event-stream`) | Asynchroniczne strumieniowanie postępu etapów i chunków do UI |
-| Walidacja i kontrakty | **Pydantic v2** | Twarde schematy JSON przekazywane do Ollama Structured Outputs |
-| Baza danych | **SQLite** (lokalny plik w katalogu danych aplikacji) | Zero konfiguracji; przechowuje spotkania, wypowiedzi, cache faktów, profile ról, słowniczek, wygenerowane i ręcznie edytowane minutes |
-| Inferencja LLM | **Ollama** (lokalne REST API) + abstrakcja `LLMClient` | Prosta zamiana modeli; interfejs umożliwia pełne testy jednostkowe z mockiem bez odpalania Ollamy |
-| Domyślne profile modeli | **Fast 4GB (domyślny):** `qwen3:4b` (2.5 GB)<br>**Polish 7B:** `hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M` (4.5 GB)<br>**Quality 8B:** `qwen3:8b` (~5.2 GB, do benchmarków / mocniejszego GPU)<br>**Embeddingi:** `bge-m3` (1.2 GB) | 4B mieści się w całości w 4 GB VRAM; oficjalny Bielik Minitron 7B Q4 daje świetne porównanie dla języka polskiego przy mniejszym narzucie niż 11B; `bge-m3` zapewnia wielojęzyczność (PL + EN + Ponglish) |
-| Frontend | **React + Vite + TypeScript + Tailwind CSS** (100% lokalne zasoby, systemowe lub lokalne fonty) | Nowoczesny split-view z klikalnym podświetleniem transkrypcji, brak telemetrii, gotowość pod Tauri w v2 |
-| Parsowanie i eksport | `python-docx`, `webvtt-py` / własny parser VTT/SRT, generator Markdown/DOCX/JSON | Pełna obsługa formatów Teams/Zoom i eksport gotowy do udostępnienia |
-| CLI | `typer` / `argparse` jako cienka nakładka na ten sam silnik | Szybkie uruchamianie z terminala, tryb wsadowy i runner ewaluacyjny |
+| Python environment | `uv` + `pyproject.toml`, Python **3.12** or **3.13** | Stable prebuilt wheels (avoiding Python 3.14 compatibility issues) and reproducible `uv.lock` |
+| Backend API | **FastAPI** + Uvicorn + SSE (`text/event-stream`) | Asynchronous streaming of stage and per-chunk progress updates to the UI |
+| Validation & contracts | **Pydantic v2** | Strict JSON Schemas passed directly to Ollama Structured Outputs |
+| Database | **SQLite** (local file in the app data directory) | Zero configuration; stores meetings, utterances, fact cache, role profiles, glossary, and generated/edited minutes |
+| LLM inference | **Ollama** (local REST API) + `LLMClient` abstraction | Swappable model profiles; protocol allows full deterministic unit testing via mock client without running Ollama |
+| Default model profiles | **Fast 4GB (default):** `qwen3:4b` (2.5 GB)<br>**Polish 7B:** `hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M` (4.5 GB)<br>**Quality 8B:** `qwen3:8b` (~5.2 GB, for benchmarks / larger GPUs)<br>**Embeddings:** `bge-m3` (1.2 GB) | 4B fits entirely in 4 GB VRAM; official Bielik Minitron 7B Q4 provides strong Polish quality at lower overhead than 11B; `bge-m3` handles multilingual PL + EN + Ponglish semantics |
+| Frontend | **React + Vite + TypeScript + Tailwind CSS** (100% local assets, system/local fonts) | Clean split-view with clickable transcript highlighting, zero telemetry, ready for Tauri packaging in v2 |
+| Parsing & export | `python-docx`, `webvtt-py` / custom VTT/SRT parser, Markdown/DOCX/JSON exporters | Full Teams/Zoom transcript support and share-ready export formats |
+| CLI | `typer` / `argparse` thin wrapper over the same engine | Fast terminal execution, batch mode, and evaluation runner |
 
 ---
 
-## 4. Model danych i schemat SQLite
+## 4. Data Model & SQLite Schema
 
 ```mermaid
 erDiagram
@@ -163,215 +163,215 @@ erDiagram
     }
 ```
 
-### Kluczowe typy faktów (`fact_type`)
-- `decision` — podjęta decyzja (kto/co ustalił, uzasadnienie),
-- `action_item` — zadanie do wykonania (`owner`, `task`, `deadline` jeśli podany),
-- `risk` — ryzyko, bloker, zależność zewnętrzna,
-- `open_question` — nierozwiązane pytanie wymagające decyzji/follow-upu,
-- `metric` — kluczowa liczba, budżet, termin, KPI,
-- `discussion_point` — ważny wątek merytoryczny (architektura, klient, roadmapa, staffing itp.).
+### Core Fact Types (`fact_type`)
+- `decision` — an agreed decision (who/what was decided and rationale),
+- `action_item` — an assigned task (`owner`, `task`, and `deadline` when stated),
+- `risk` — a risk, blocker, or external dependency,
+- `open_question` — an unresolved question requiring follow-up or a future decision,
+- `metric` — a concrete number, budget figure, milestone date, or KPI,
+- `discussion_point` — a substantive topic (architecture, client needs, roadmap, staffing, etc.).
 
-### Struktura wbudowanych presetów ról (5 presetów)
-1. **Product Manager** (`focus_topics`: roadmapa, priorytety, wymagania użytkownika, scope, terminy wydań, feedback klientów; `deprioritize`: niskopoziomowe szczegóły kodu/CI; `always_include`: `["decision", "action_item", "risk"]`; `detail_level`: `medium`; `max_bullets`: `14`)
-2. **Software Developer** (`focus_topics`: architektura, API, dług techniczny, bugi, wymagania techniczne, środowiska/deployment, estymacje; `deprioritize`: szczegóły sprzedażowe i budżetowe; `always_include`: `["decision", "action_item", "risk"]`; `detail_level`: `high`; `max_bullets`: `14`)
-3. **Engineering Manager** (`focus_topics`: zasoby/staffing, ryzyka dostaw, zależności między zespołami, velocity, blokery, procesy i terminy; `deprioritize`: mikroszczegóły implementacyjne; `always_include`: `["decision", "action_item", "risk"]`; `detail_level`: `medium`; `max_bullets`: `12`)
-4. **Sprzedaż / Account Manager** (`focus_topics`: wymagania klienta, budżet, terminy wdrożenia, obiekcje, konkurencja, upsell, ustalenia kontraktowe; `deprioritize`: wewnętrzny refactoring i dług techniczny; `always_include`: `["decision", "action_item"]`; `detail_level`: `medium`; `max_bullets`: `12`)
-5. **Zarząd / Executive** (`focus_topics`: cele strategiczne, budżet/ROI, kluczowe ryzyka biznesowe, główne kamienie milowe, decyzje wysokiego poziomu; `deprioritize`: szczegóły techniczne i operacyjne detale zadań; `always_include`: `["decision", "risk"]`; `detail_level`: `low`; `max_bullets`: `10`)
+### Built-in Role Presets (5 Presets)
+1. **`"Product Manager"`** (`preset-pm`) — `focus_topics`: roadmap, priorities, user requirements, scope, release dates, customer feedback; `deprioritize`: low-level code/CI details; `always_include`: `["decision", "action_item", "risk"]`; `detail_level`: `medium`; `max_bullets`: `14`
+2. **`"Software Developer"`** (`preset-dev`) — `focus_topics`: architecture, API, technical debt, bugs, technical requirements, environments/deployment, estimates; `deprioritize`: sales and budget details; `always_include`: `["decision", "action_item", "risk"]`; `detail_level`: `high`; `max_bullets`: `14`
+3. **`"Engineering Manager"`** (`preset-em`) — `focus_topics`: staffing/resourcing, delivery risks, cross-team dependencies, velocity, blockers, processes and timelines; `deprioritize`: implementation micro-details; `always_include`: `["decision", "action_item", "risk"]`; `detail_level`: `medium`; `max_bullets`: `12`
+4. **`"Sprzedaż / Account Manager"`** (`preset-sales`, Sales / Account Manager) — `focus_topics`: client requirements, budget, rollout timelines, objections, competitors, upsell, contractual terms; `deprioritize`: internal refactoring and technical debt; `always_include`: `["decision", "action_item"]`; `detail_level`: `medium`; `max_bullets`: `12`
+5. **`"Zarząd / Executive"`** (`preset-exec`, Executive / C-Level) — `focus_topics`: strategic goals, budget/ROI, key business risks, major milestones, high-level decisions; `deprioritize`: technical specifics and operational task details; `always_include`: `["decision", "risk"]`; `detail_level`: `low`; `max_bullets`: `10`
 
-Każdy preset można edytować, duplikować, przywrócić do domyślnych oraz dodawać dowolne własne role.
+Every preset can be edited, duplicated, or reset to defaults, and users can create arbitrary custom roles.
 
 ---
 
-## 5. Szczegółowa specyfikacja pipeline'u (8 etapów + Deep Scan)
+## 5. Detailed Pipeline Specification (8 Stages + Deep Scan)
 
-### Etap 1: Preprocessing i kotwiczenie wypowiedzi
-- Detekcja formatu (`.vtt`, `.srt`, `.docx`, `.txt` / surowy tekst) i parsowanie na uporządkowaną listę wypowiedzi `Utterance`:
-  - nadanie unikalnych kodów `[U001]`, `[U002]`, ...,
-  - normalizacja mówców (np. łączenie sąsiednich linii tego samego mówcy z małą przerwą),
-  - zachowanie dokładnych offsetów znakowych `(start_char, end_char)` i timestampów `(start_sec, end_sec)` na potrzeby klikalnych cytowań w UI,
-  - lekkie czyszczenie wypełniaczy (np. „yyy”, „eee”, „uhm”) bez usuwania słów niosących treść oraz detekcja języka (PL / EN / mieszany).
+### Stage 1: Preprocessing & Utterance Anchoring
+- Automatic format detection (`.vtt`, `.srt`, `.docx`, `.txt` / raw text) and parsing into an ordered list of `Utterance` records:
+  - assigns unique sequential codes `[U001]`, `[U002]`, ...,
+  - normalizes speakers (merging adjacent lines from the same speaker across short gaps),
+  - preserves exact character offsets `(start_char, end_char)` and timestamps `(start_sec, end_sec)` for clickable citations in the UI,
+  - applies light filler-word cleanup (e.g., "yyy", "eee", "uhm") without stripping meaningful content, and detects transcript language (`pl` / `en` / `mixed`).
 
-### Etap 2: Chunking
-- Dzielenie po granicach wypowiedzi (`Utterance`) do docelowego rozmiaru **~1500–2200 tokenów** (bezpieczny margines pod `num_ctx=4096`–`6144` na 4 GB VRAM) z **overlapem 2–3 wypowiedzi** (~150–250 tokenów).
-- W przyszłości / opcjonalnie detekcja zmiany tematu na podstawie spadku podobieństwa kosinusowego sąsiednich okien wypowiedzi.
+### Stage 2: Chunking
+- Splits strictly on `Utterance` boundaries targeting **~1500–2200 tokens** (leaving a safe margin for `num_ctx=4096`–`6144` on 4 GB VRAM) with a **2–3 utterance overlap** (~150–250 tokens).
+- Optional future extension: topic-shift detection via cosine similarity drops between adjacent utterance windows.
 
-### Etap 3: Ekstrakcja ustrukturyzowana (Map)
-- Dla każdego chunka model otrzymuje:
-  - ponumerowane wypowiedzi `[U042] [00:14:10] Anna: ...`,
-  - aktywny słowniczek domenowy (globalny + ad-hoc spotkania),
-  - twardy JSON Schema (Pydantic `ChunkExtractionResult`), `temperature = 0.0–0.1`.
-- Każdy wyciągnięty fakt zawiera `fact_type`, `content`, opcjonalne `owner`/`deadline`, `topic_tags`, listę `utterance_codes` (np. `["U042", "U043"]`) oraz krótki `quote`.
-- **Walidacja natychmiastowa:** odrzucenie nieistniejących w danym chunku `utterance_codes`; w razie błędu JSON — 1 automatyczny retry z naprawą schematu.
+### Stage 3: Structured Extraction (Map)
+- For each chunk, the model receives:
+  - numbered utterances `[U042] [00:14:10] Anna: ...`,
+  - the active domain glossary (global + meeting ad-hoc terms),
+  - a strict JSON Schema (Pydantic `ChunkExtractionResult`) at `temperature = 0.0–0.1`.
+- Each extracted fact captures `fact_type`, `content`, optional `owner`/`deadline`, `topic_tags`, `utterance_codes` (e.g., `["U042", "U043"]`), and a short `quote`.
+- **Immediate validation:** drops any `utterance_codes` not present in the current chunk; on malformed JSON, performs one automatic schema-repair retry.
 
-### Etap 4: Scalanie i deduplikacja (Reduce)
-- Wsadowe obliczenie embeddingów `bge-m3` dla wszystkich faktów z etapu Map (oraz dla chunków, zapisywane w cache SQLite).
-- Grupowanie semantycznych duplikatów (podobieństwo kosinusowe $\ge 0.84$, szczególnie dla faktów z nakładających się chunków tego samego typu).
-- Klastry $\ge 2$ faktów są scalane (deterministycznie przy bardzo wysokim podobieństwie $\ge 0.93$, lub przez krótki prompt LLM dla $0.84$–$0.93$) z **sumą unikalnych `utterance_codes`** — dzięki czemu zachowujemy pełne źródła.
+### Stage 4: Merging & Deduplication (Reduce)
+- Computes batched `bge-m3` embeddings for all Map-extracted facts (and stores chunk/fact embeddings in SQLite cache).
+- Groups semantic duplicates (cosine similarity $\ge 0.84$, especially facts of the same type extracted across overlapping chunk boundaries).
+- Clusters of $\ge 2$ facts are merged (deterministically at very high similarity $\ge 0.93$, or via a compact LLM merge prompt in the $0.84$–$0.93$ band) while taking the **union of unique `utterance_codes`** so full source provenance is preserved.
 
-### Opcjonalny moduł: Role Deep Scan (ukryte/niszowe wątki roli)
-- Uruchamiany opcjonalnie przez użytkownika dla wybranej roli (wynik cache'owany per `(meeting_id, role_hash)`).
-- Oblicza podobieństwo kosinusowe zapytań z `focus_topics` roli do zapisanych embeddingów chunków i wybiera top-$K$ (np. $K=3$–$5$) najbardziej relewantnych chunków.
-- Przeprowadza celowaną ekstrakcję: *„Sprawdź poniższy fragment pod kątem subtelnych/ukrytych informacji ważnych dla roli X (`focus_topics`), których nie ma jeszcze na liście bazowych faktów”*.
-- Nowe fakty trafiają do puli z flagą `scope = "role_deep_scan"` i podlegają tym samym regułom cytowania oraz weryfikacji.
+### Optional Module: Role Deep Scan (Hidden / Niche Role Threads)
+- Opt-in per role, cached per `(meeting_id, role_hash)`.
+- Computes cosine similarity between the role's `focus_topics` and stored chunk embeddings to select the top-$K$ ($K=3$–$5$) most relevant chunks.
+- Runs targeted extraction: *"Inspect the following excerpt for subtle or secondary information important to role X (`focus_topics`) that is missing from the base fact list."*
+- Newly discovered facts enter the pool tagged with `scope = "role_deep_scan"` and obey the same citation and verification rules.
 
-### Etap 5: Hybrydowy Scoring (`global_importance` i `role_relevance`)
-Wszystkie wagi są konfigurowalne (co umożliwia **badania ablacyjne** w module `eval/`):
+### Stage 5: Hybrid Scoring (`global_importance` and `role_relevance`)
+All weights are configurable to support **ablation studies** in `eval/`:
 
 1. **`global_importance` $\in [0, 1]$:**
-   - składnik heurystyczny (regułowy): `decision` ($+0.85$), `action_item` z właścicielem/terminem ($+0.85$, bez terminu $+0.70$), `risk` krytyczne ($+0.75$), wzmianka w wielu wypowiedziach (bonus za konsensus/częstość),
-   - składnik LLM (wstępna ocena wagi z ekstrakcji / korekta w skali 0–1),
-   - kombinacja ważona: $w_h \cdot S_{\text{heur}} + w_{\text{llm}} \cdot S_{\text{llm\_global}}$ (domyślnie $0.5 / 0.5$).
+   - heuristic component: `decision` ($+0.85$), `action_item` with owner/deadline ($+0.85$–$0.88$, without deadline $+0.70$–$0.78$), critical `risk` ($+0.75$–$0.78$), plus a multi-utterance consensus/frequency bonus,
+   - LLM component (initial importance score from extraction in $[0, 1]$),
+   - weighted combination: $w_h \cdot S_{\text{heur}} + w_{\text{llm}} \cdot S_{\text{llm\_global}}$ (default $0.5 / 0.5$).
 2. **`role_relevance` $\in [0, 1]$:**
-   - składnik embeddingowy (`bge-m3`): $\max(\cos(\text{fact}, \text{focus\_topics})) - \lambda \cdot \max(\cos(\text{fact}, \text{deprioritize}))$ znormalizowany do $[0, 1]$,
-   - składnik LLM (opcjonalny batch scoring faktów względem profilu roli — możliwość wyłączenia w trybie Fast / w badaniach ablacyjnych),
-   - kombinacja ważona: $w_{\text{emb}} \cdot S_{\text{emb}} + w_{\text{llm}} \cdot S_{\text{llm\_role}}$ (domyślnie $0.5 / 0.5$, a w trybie bez LLM scoringu $1.0 / 0.0$).
+   - embedding component (`bge-m3`, calibrated for multilingual cosine anisotropy): $\max(\cos(\text{fact}, \text{focus\_topics})) - \lambda \cdot \max(\cos(\text{fact}, \text{deprioritize}))$ normalized to $[0, 1]$,
+   - LLM component (optional batched LLM scoring against the role profile — disabled in Fast mode or embedding-only ablations),
+   - weighted combination: $w_{\text{emb}} \cdot S_{\text{emb}} + w_{\text{llm}} \cdot S_{\text{llm\_role}}$ (default $0.5 / 0.5$, or $1.0 / 0.0$ when LLM scoring is disabled).
 
-### Etap 6: Selekcja z kwotami (Quota Selection)
-Rozwiązanie kluczowego problemu „personalizuj bez gubienia ogólnych ustaleń”:
-1. **Pula gwarantowana (Global Must-Have):** wszystkie fakty, których `fact_type` należy do `role.always_include` **oraz** `global_importance >= global_threshold` (domyślnie `0.72`).
-2. **Pula spersonalizowana („Dla Ciebie”):** fakty o najwyższym `role_relevance >= role_threshold` (domyślnie `0.55`), wybierane wg rankingu aż do wypełnienia budżetu roli.
-3. **Pula ogólna uzupełniająca („Pozostałe tematy”):** pozostałe wysokie `global_importance` do limitu `max_bullets` (przy czym krytyczne decyzje i zadania nigdy nie są ucinane poniżej bezpiecznego minimum).
-4. Każdy wybrany fakt zachowuje pełną metrykę (`global_importance`, `role_relevance`, powód włączenia: `global_quota` / `role_quota` / `both`), widoczną w UI po najechaniu na punkt.
+### Stage 6: Quota Selection
+Solves the core trade-off of **personalizing without losing globally critical outcomes**:
+1. **Guaranteed Pool (Global Must-Have):** all facts whose `fact_type` is in `role.always_include` **and** `global_importance >= global_threshold` (default `0.72`).
+2. **Personalized Pool ("For You"):** highest-ranking facts with `role_relevance >= role_threshold` (default `0.55`) up to the role's dedicated budget.
+3. **Supplemental General Pool ("Other Relevant Topics"):** remaining high `global_importance` items up to `max_bullets` (critical decisions and action items are never truncated below a safe minimum).
+4. Each selected fact retains its full scoring metadata (`global_importance`, `role_relevance`, and `inclusion_reason`: `global_quota` / `role_quota` / `both`), inspectable in the UI.
 
-### Etap 7: Synteza finalnych Minutes
-- Model dostaje wyłącznie wyselekcjonowane fakty (już oczyszczone i posortowane) oraz profil roli (`detail_level`, język wyjściowy), `temperature = 0.2`.
-- Generuje ustrukturyzowany JSON (`MinutesDocument`) odwzorowany na stały układ 6 sekcji:
-  1. **Podsumowanie wykonawcze** (2–3 zwięzłe zdania kontekstu spotkania),
-  2. **Dla Ciebie (`[Nazwa Roli]`)** — najważniejsze punkty spersonalizowane pod rolę na samej górze,
-  3. **Decyzje** — kluczowe ustalenia globalne,
-  4. **Zadania (Action Items)** — struktura: `kto`, `co`, `termin`,
-  5. **Ryzyka i pytania otwarte**,
-  6. **Pozostałe istotne tematy**.
-- Każdy wygenerowany punkt musi przepisać `utterance_codes` z faktów źródłowych (zakaz wymyślania nowych kodów).
+### Stage 7: Final Minutes Synthesis
+- Receives only the selected, deduplicated, priority-sorted facts plus the role profile (`detail_level`, target language) at `temperature = 0.2`.
+- Produces a structured JSON document (`MinutesDocument`) mapped to 6 fixed sections:
+  1. **Executive Summary** (2–3 concise sentences capturing meeting context and outcomes),
+  2. **For You (`[Role Name]`)** — top role-personalized highlights surfaced at the top,
+  3. **Decisions** — key global agreements,
+  4. **Action Items** — structured rows with `owner`, `task`, and `deadline`,
+  5. **Risks & Open Questions**,
+  6. **Other Relevant Topics**.
+- **Fast Synthesis (default) vs. Full LLM Synthesis:** in same-language runs, Fast Synthesis deterministically materializes all 5 structured sections 1:1 from selected facts (~1 ms) and invokes a single compact LLM JSON call for `executive_summary`. When cross-language translation is requested (or Fast Synthesis is disabled), full LLM synthesis enforces a strict **1:1 fact-to-bullet rule** (multi-fact glued blobs are rejected deterministically and materialized 1:1) and carries forward exact `utterance_codes` without inventing new citations.
 
-### Etap 8: Dwustopniowa weryfikacja anty-halucynacyjna
-1. **Poziom 1 — Deterministyczny (zawsze aktywny, ~0 ms):**
-   - weryfikacja, czy wszystkie `utterance_codes` istnieją w transkrypcji,
-   - sprawdzenie pokrycia kluczowych encji (nazwisk/mówców, dat, liczb/kwot) w cytowanych wypowiedziach,
-   - wyznaczenie dokładnych zakresów `(start_char, end_char)` i timestampów dla klikalnych cytatów.
-2. **Poziom 2 — Weryfikator LLM (opcjonalny przełącznik, domyślnie włączony dla trybu pełnego):**
-   - dla każdego punktu krótki check wierności (faithfulness): czy treść punktu wynika bezpośrednio z cytowanych wypowiedzi (`supported` / `partial` / `unsupported`) + krótkie uzasadnienie.
-3. **Zachowanie w UI:**
-   - domyślnie: punkty `partial`/`unsupported` pozostają widoczne z wyraźną odznaką ostrzegawczą (badge pewności + powód),
-   - włączony **„Tryb ścisły”**: punkty `unsupported` są automatycznie usuwane z finalnych minutes (z zapisem w logu metryk na potrzeby ewaluacji).
-
----
-
-## 6. Interfejs użytkownika (React + FastAPI) i eksport
-
-### Główne widoki i funkcje v1
-1. **Nowe spotkanie (Upload / Wklej):**
-   - drag & drop `.txt`, `.vtt`, `.srt`, `.docx` lub wklejenie tekstu,
-   - wybór roli z 5 presetów lub własnej, języka wyjściowego, profilu modelu (`Fast 4GB` / `Quality 8B+`), przełączników **Role Deep Scan**, **Weryfikacja LLM** i **Tryb ścisły**,
-   - opcjonalne szybkie dopisanie terminów do słowniczka dla tego spotkania.
-2. **Pasek postępu na żywo (SSE):**
-   - wizualizacja aktualnego etapu (`Parsing → Chunking → Map [3/7] → Reduce → Scoring → Synteza → Weryfikacja`) z czasem i liczbą przetworzonych chunków.
-3. **Split-View: Minutes + Interaktywna Transkrypcja:**
-   - lewa kolumna: sekcje minutes z odznakami weryfikacji (`Potwierdzone` / `Częściowe` / `Wymaga sprawdzenia`) oraz podglądem wag (`global_importance` vs `role_relevance`),
-   - prawa kolumna: pełna transkrypcja z wyszukiwarką, podziałem na mówców i timestampami; kliknięcie dowolnego punktu po lewej płynnie przewija i podświetla cytowane wypowiedzi po prawej.
-4. **Ręczna edycja przed eksportem:**
-   - edycja treści każdego punktu, zmiana właściciela/terminu w zadaniach, dodanie własnego punktu w dowolnej sekcji, usunięcie punktu, przywrócenie wersji wygenerowanej przez model; zmiany zapisywane w SQLite jako `edited_minutes_json`.
-5. **Szybkie przełączanie ról i Porównywarka 2 ról (Side-by-Side):**
-   - zmiana roli na już przetworzonym spotkaniu korzysta z cache ekstrakcji (trwa sekundy zamiast minut),
-   - widok porównawczy 2 ról obok siebie z wyróżnieniem punktów wspólnych (globalne) vs unikalnych dla każdej roli.
-6. **Historia spotkań, Edytor Profili Ról i Słowniczek domenowy:**
-   - przeglądanie poprzednich spotkań i wygenerowanych widoków ról,
-   - pełny CRUD profili ról (JSON/formularz) oraz globalnego słowniczka skrótów/nazw własnych.
-7. **Eksport:**
-   - **Markdown (`.md`)** — czysty format z tabelą Action Items i opcjonalnymi timestampami/cytatami,
-   - **Word (`.docx`)** — sformatowany dokument z nagłówkami, tabelą zadań i metadanymi spotkania,
-   - **JSON (`.json`)** — pełna struktura z metrykami i `source_spans`,
-   - szybkie kopiowanie do schowka.
+### Stage 8: Two-Stage Anti-Hallucination Verification
+1. **Stage 1 — Deterministic (always active, ~0 ms):**
+   - validates that every `utterance_code` exists in the transcript,
+   - checks coverage of key entities (speaker/owner names, dates, numbers, currencies, percentages) against cited utterances,
+   - resolves exact character spans `(start_char, end_char)` and timestamps for clickable citations.
+2. **Stage 2 — LLM Faithfulness Verifier (optional toggle; selective mode enabled by default):**
+   - evaluates whether each bullet is faithfully entailed by its cited utterances (`supported` / `partial` / `unsupported`) with a concise justification note; in selective mode, high-overlap verbatim bullets already verified by Stage 1 are skipped to save latency.
+3. **UI Behavior:**
+   - default: `partial` and `unsupported` bullets remain visible with clear verification badges and explanations,
+   - **Strict Mode** enabled: `unsupported` bullets are automatically dropped from the final minutes (with counts recorded in run metrics for evaluation).
 
 ---
 
-## 7. Moduł ewaluacji (`eval/`) — Etap 5
+## 6. User Interface (React + FastAPI) & Export
 
-Zbudowany jako deterministyczny, powtarzalny runner CLI generujący raporty gotowe do analizy i obrony projektu:
-
-1. **Zbiór testowy (6–8 zaanotowanych transkrypcji w `eval/datasets/`):**
-   - miks języków: polski, angielski oraz „Ponglish” (IT),
-   - zróżnicowane formaty (`.vtt`, `.srt`, `.txt`) i długości (krótkie standupy, 30–60 min spotkania produktowo-techniczne i biznesowe ze zmianami tematów i szumem konwersacyjnym),
-   - dla każdego spotkania plik `gold.json`: wzorcowe decyzje, wzorcowe zadania `(owner, task, deadline)`, wzorcowe ryzyka oraz oczekiwane priorytety dla 2–3 ról,
-   - **adapter AMI Meeting Corpus** (`eval/adapters/ami.py`) pozwalający jednym poleceniem wczytać i ocenić publiczne transkrypcje z korpusu AMI.
-2. **Porównywane warianty (ablacje) i baseline:**
-   - `baseline_single_prompt` (Etap 1 — cała transkrypcja w jednym prompcie pod rolę),
-   - `pipeline_llm_only` (Map-Reduce bez embeddingów `bge-m3`),
-   - `pipeline_hybrid` (pełny Map-Reduce + `bge-m3` + heurystyki + weryfikacja),
-   - `pipeline_hybrid_deep_scan` (jak wyżej + Role Deep Scan),
-   - możliwość uruchomienia tej samej macierzy dla różnych modeli (`qwen3:4b` vs `qwen3:8b` vs `hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M`).
-3. **Metryki:**
-   - **Decision Recall & Precision** i **Action-Item Recall** (dopasowanie semantyczne przez `bge-m3` + dopasowanie atrybutów `owner`/`deadline`),
-   - **Role Personalization Lift / NDCG@K** (czy punkty wzorcowe dla roli docelowej lądują wyraźnie wyżej niż w streszczeniu dla innej roli, przy zachowaniu recall globalnych decyzji),
-   - **Grounding Rate / Hallucination Rate** (odsetek punktów z poprawnym `source_span` i pozytywną weryfikacją wierności),
-   - **Wydajność:** łączny czas wykonania, czas na etap, liczba wywołań LLM.
-4. **Wyjście:** raport Markdown z tabelami porównawczymi + surowe pliki `.csv` i `.json`.
+### Core v1 Views & Capabilities
+1. **New Meeting (Upload / Paste):**
+   - drag & drop `.txt`, `.vtt`, `.srt`, `.docx` or paste raw text,
+   - select from 5 built-in presets or custom roles, output language, model profile (`Fast 4GB` / `Polish 7B` / `Quality 8B`), speed preset (`Fast` / `Accurate`), and toggles for **Role Deep Scan**, **Fact Verification (LLM)**, and **Strict Mode**,
+   - optional ad-hoc glossary entries scoped to the current meeting.
+2. **Live Progress Bar (SSE):**
+   - real-time stage progression (`Parsing → Chunking → Map [3/7] → Reduce → Scoring → Synthesis → Verification`) with elapsed time and chunk counters.
+3. **Split-View: Minutes + Interactive Transcript:**
+   - left pane: structured minutes with verification badges (`Supported` / `Partial` / `Needs review`) and hoverable scoring breakdown (`global_importance` vs. `role_relevance`),
+   - right pane: searchable full transcript with speakers and timestamps; clicking any bullet smoothly scrolls to and highlights its cited utterances.
+4. **Manual Editing Before Export:**
+   - edit any bullet text, update action item owner/deadline, add custom bullets to any section, remove bullets, or revert to the model-generated output; edits persist in SQLite as `edited_minutes_json`.
+5. **Instant Role Switching & Side-by-Side 2-Role Comparison:**
+   - switching roles on an already-processed meeting reuses the SQLite extraction cache (completing in seconds rather than minutes),
+   - side-by-side comparison view highlights shared global outcomes vs. bullets unique to each role.
+6. **Meeting History, Role Profile Editor & Domain Glossary:**
+   - browse prior meetings and all generated role views,
+   - full CRUD for role profiles and the global acronym/domain glossary.
+7. **Export:**
+   - **Markdown (`.md`)** — clean document with an Action Items table and optional timestamps/citations,
+   - **Word (`.docx`)** — formatted document with headings, action items table, and meeting metadata,
+   - **JSON (`.json`)** — complete structured payload with metrics and `source_spans`,
+   - one-click copy to clipboard.
 
 ---
 
-## 8. Struktura repozytorium
+## 7. Evaluation Module (`eval/`) — Stage 5
+
+Built as a deterministic, reproducible CLI runner generating analysis-ready reports:
+
+1. **Benchmark Dataset (6–8 annotated transcripts in `eval/datasets/`):**
+   - language mix: Polish, English, and IT "Ponglish",
+   - diverse formats (`.vtt`, `.srt`, `.txt`) and lengths (short standups through 30–60 minute product/engineering/business meetings with topic shifts and conversational noise),
+   - paired `gold.json` per meeting: reference decisions, reference action items `(owner, task, deadline)`, reference risks, and expected priorities across 2–3 roles,
+   - **AMI Meeting Corpus adapter** (`eval/adapters/ami.py`) for one-command ingestion and evaluation of public AMI corpus transcripts.
+2. **Compared Variants (Ablations) & Baseline:**
+   - `baseline_single_prompt` (Stage 1 — full transcript in a single role-prompted call),
+   - `pipeline_llm_only` (Map-Reduce without `bge-m3` embeddings),
+   - `pipeline_hybrid` (full Map-Reduce + `bge-m3` + heuristics + verification),
+   - `pipeline_hybrid_deep_scan` (full hybrid + Role Deep Scan),
+   - repeatable across model profiles (`qwen3:4b` vs. `qwen3:8b` vs. `hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M`).
+3. **Metrics:**
+   - **Decision Recall & Precision** and **Action-Item Recall** (semantic matching via `bge-m3` plus `owner`/`deadline` attribute matching),
+   - **Role Personalization Lift / NDCG@K** (verifying that target-role gold items rank significantly higher than in other roles' minutes while preserving global decision recall),
+   - **Grounding Rate / Hallucination Rate** (share of bullets with valid `source_span` anchors and positive faithfulness verification),
+   - **Performance:** total wall-clock latency, per-stage timings, and LLM call counts.
+4. **Outputs:** Markdown summary report with comparison tables plus raw `.csv` and `.json` artifacts.
+
+---
+
+## 8. Repository Structure
 
 ```text
 Summary/
-├── pyproject.toml                 # Zależności backend/CLI/eval zarządzane przez uv
+├── pyproject.toml                 # Backend/CLI/eval dependencies managed by uv
 ├── backend/
 │   ├── app/
 │   │   ├── main.py                # FastAPI entrypoint (127.0.0.1, CORS, static UI)
-│   │   ├── config.py              # Profile modeli, progi, wagi scoringu, tryb offline
-│   │   ├── db/                    # SQLite schema, repozytoria, seed 5 presetów ról
-│   │   ├── models/                # Schematy Pydantic v2 (Utterance, Fact, Role, Minutes)
-│   │   ├── parsers/               # Parsery .txt, .vtt, .srt, .docx + normalizacja
-│   │   ├── llm/                   # Protokół LLMClient, klient Ollama (chat + embed), mock
+│   │   ├── config.py              # Model profiles, thresholds, scoring weights, offline mode
+│   │   ├── db/                    # SQLite schema, repositories, 5 built-in role presets
+│   │   ├── models/                # Pydantic v2 schemas (Utterance, Fact, Role, Minutes)
+│   │   ├── parsers/               # .txt, .vtt, .srt, .docx parsers + normalization
+│   │   ├── llm/                   # LLMClient protocol, Ollama client (chat + embed), mock
 │   │   ├── pipeline/
-│   │   │   ├── baseline.py        # Etap 1: baseline single-prompt do porównań
-│   │   │   ├── chunker.py         # Etap 2: chunking z overlapem po wypowiedziach
-│   │   │   ├── extractor.py       # Etap 3: ekstrakcja Map + Role Deep Scan
-│   │   │   ├── reducer.py         # Etap 4: embeddingi + deduplikacja i scalanie
-│   │   │   ├── scorer.py          # Etap 5 & 6: hybrydowy scoring + selekcja z kwotami
-│   │   │   ├── synthesizer.py     # Etap 7: generowanie finalnych minutes
-│   │   │   ├── verifier.py        # Etap 8: weryfikacja deterministyczna + LLM
-│   │   │   └── orchestrator.py    # Pełny przebieg z cache SQLite i emisją zdarzeń SSE
-│   │   ├── exporters/             # Eksport Markdown, DOCX, JSON
-│   │   └── api/                   # Endpointy REST + SSE
-│   ├── cli.py                     # Interfejs wiersza poleceń
-│   └── tests/                     # Testy jednostkowe i integracyjne (na mocku + opcjonalnie live Ollama)
+│   │   │   ├── baseline.py        # Stage 1: single-prompt baseline for comparisons
+│   │   │   ├── chunker.py         # Stage 2: utterance-aligned overlapping chunker
+│   │   │   ├── extractor.py       # Stage 3: Map extraction + Role Deep Scan
+│   │   │   ├── reducer.py         # Stage 4: embeddings + deduplication & merging
+│   │   │   ├── scorer.py          # Stages 5 & 6: hybrid scoring + quota selection
+│   │   │   ├── synthesizer.py     # Stage 7: final minutes synthesis (fast & full)
+│   │   │   ├── verifier.py        # Stage 8: deterministic + optional LLM verification
+│   │   │   └── orchestrator.py    # End-to-end execution with SQLite cache & SSE events
+│   │   ├── exporters/             # Markdown, DOCX, and JSON exporters
+│   │   └── api/                   # REST + SSE endpoints
+│   ├── cli.py                     # Command-line interface
+│   └── tests/                     # Unit & integration tests (mock + optional live Ollama)
 ├── frontend/                      # React + Vite + TypeScript + Tailwind (100% offline)
 │   ├── src/
-│   │   ├── api/                   # Klient REST + obsługa SSE
+│   │   ├── api/                   # REST client + SSE consumer
 │   │   ├── components/            # Upload, Progress, SplitView, TranscriptPane, BulletEditor, RoleCompare
 │   │   └── pages/                 # Workspace, History, Roles, Glossary, Settings
 │   └── package.json
 └── eval/
-    ├── datasets/                  # 6-8 zaanotowanych spotkań (PL, EN, Ponglish) + gold.json
-    ├── adapters/ami.py            # Adapter pod AMI Meeting Corpus
+    ├── datasets/                  # 6-8 annotated meetings (PL, EN, Ponglish) + gold.json
+    ├── adapters/ami.py            # AMI Meeting Corpus adapter
     ├── metrics.py                 # Recall/Precision, Role Lift/NDCG, Grounding, Latency
-    └── run_eval.py                # CLI runner generujący raporty MD/CSV/JSON
+    └── run_eval.py                # CLI runner generating MD/CSV/JSON reports
 ```
 
 ---
 
-## 9. Plan realizacji w trybie `/swarm` (po Twojej akceptacji)
+## 9. `/swarm` Implementation Plan
 
-Po zatwierdzeniu specyfikacji (i zainstalowaniu Ollamy z modelami `qwen3:4b` + `bge-m3`) podzielimy prace na fazy z równoległymi workerami i dedykowanym weryfikatorem:
+After specification approval (with Ollama and `qwen3:4b` + `bge-m3` installed locally), execution was organized into three parallel phases with a dedicated verifier:
 
-1. **Faza 1 — Fundament i Baseline (równolegle):**
-   - `backend-core`: konfiguracja `uv`, schematy Pydantic, baza SQLite + seed 5 presetów ról + słowniczek, klient Ollama + mock testowy.
-   - `parsers`: parsery `.txt`, `.vtt`, `.srt`, `.docx` + normalizacja i kotwiczenie `U001..Un` + testy.
-   - `baseline`: szybki Etap 1 (single-prompt baseline) + CLI.
-   - `verifier`: weryfikacja testów jednostkowych i spójności kontraktów.
-2. **Faza 2 — Rdzeń Pipeline'u (równolegle po kontraktach z Fazy 1):**
-   - `pipeline-extract`: Chunker, Extractor (Map), Reducer (deduplikacja `bge-m3`), Role Deep Scan.
-   - `pipeline-select`: Hybrydowy Scorer, Quota Selector, Synthesizer, 2-stopniowy Verifier, Orchestrator z cache i SSE.
-   - `api-export`: endpointy FastAPI (REST + SSE) oraz eksportery Markdown / DOCX / JSON.
-   - `verifier`: testy end-to-end pipeline'u (mock + opcjonalnie live Ollama), weryfikacja trybu 100% offline.
-3. **Faza 3 — Frontend UI i Moduł Ewaluacji (równolegle):**
-   - `frontend`: React + Vite + TypeScript SPA (upload, SSE progress, split-view z klikalnym podświetleniem, edycja ręczna punktów, porównywarka 2 ról, CRUD ról/słowniczka, historia, eksport).
-   - `eval-suite`: 6–8 bogatych zaanotowanych transkrypcji (PL/EN/Ponglish) + adapter AMI + runner metryk i generator raportów MD/CSV.
-   - `verifier`: build produkcyjny frontu, weryfikacja integracji z FastAPI, uruchomienie testów i dry-runu ewaluacji.
+1. **Phase 1 — Foundation & Baseline (in parallel):**
+   - `backend-core`: `uv` setup, Pydantic schemas, SQLite database + seed of 5 role presets + glossary, Ollama client + test mock.
+   - `parsers`: `.txt`, `.vtt`, `.srt`, `.docx` parsers + normalization and `U001..Un` anchoring + tests.
+   - `baseline`: Stage 1 single-prompt baseline + CLI.
+   - `verifier`: unit test validation and schema contract consistency checks.
+2. **Phase 2 — Pipeline Core (in parallel after Phase 1 contracts):**
+   - `pipeline-extract`: Chunker, Extractor (Map), Reducer (`bge-m3` deduplication), Role Deep Scan.
+   - `pipeline-select`: Hybrid Scorer, Quota Selector, Synthesizer, 2-Stage Verifier, Orchestrator with cache and SSE.
+   - `api-export`: FastAPI endpoints (REST + SSE) and Markdown / DOCX / JSON exporters.
+   - `verifier`: end-to-end pipeline tests (mock + optional live Ollama) and 100% offline audit.
+3. **Phase 3 — Frontend UI & Evaluation Suite (in parallel):**
+   - `frontend`: React + Vite + TypeScript SPA (upload, SSE progress, split-view with clickable highlights, manual bullet editing, 2-role comparison, role/glossary CRUD, history, export).
+   - `eval-suite`: 6–8 rich annotated transcripts (PL/EN/Ponglish) + AMI adapter + metrics runner and MD/CSV report generator.
+   - `verifier`: production frontend build, FastAPI integration verification, test execution, and evaluation dry-run.
 
-### Zainstalowane modele lokalne (Ollama)
-Na maszynie działa już Ollama z docelowym zestawem modeli:
-1. `qwen3:4b` (domyślny szybki model pod 4 GB VRAM),
-2. `bge-m3` (wielojęzyczne embeddingi),
-3. `qwen3:8b` (profil jakościowy / benchmark),
-4. `hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M` (oficjalny polski Bielik 7B do porównań PL/Ponglish).
+### Installed Local Models (Ollama)
+Target local model set configured on Ollama:
+1. `qwen3:4b` (default fast profile for 4 GB VRAM),
+2. `bge-m3` (multilingual embeddings),
+3. `qwen3:8b` (higher-accuracy quality / benchmark profile),
+4. `hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M` (official Polish Bielik 7B for PL/Ponglish benchmarks).
