@@ -26,6 +26,11 @@ from backend.app.pipeline.deep_scan import run_role_deep_scan
 from backend.app.pipeline.extractor import (
     ChunkExtractionResponse,
     RawExtractedFact,
+    _clean_first_person_phrasing,
+    _clear_conflicting_decision_deadline,
+    _has_ungrounded_metric_number,
+    _normalize_optional_str,
+    _strip_decision_prefix,
     build_deterministic_quote,
     extract_action_owner_and_deadline,
     extract_chunk_facts,
@@ -33,6 +38,7 @@ from backend.app.pipeline.extractor import (
 )
 from backend.app.pipeline.reducer import (
     MergedFactResponse,
+    _owners_match,
     has_numeric_conflict,
     lexical_jaccard,
     reduce_and_deduplicate_facts,
@@ -827,3 +833,347 @@ async def test_role_deep_scan_selects_relevant_chunks_and_dedups_against_base() 
     assert "Chunk #1" in scanned_prompts[0]
     assert len(deep_facts_kw) == 1
     assert deep_facts_kw[0].role_hash == expected_hash
+
+
+@pytest.mark.asyncio
+async def test_extractor_strips_decision_prefix_and_normalizes_polish_null_sentinels() -> None:
+    for sentinel in (
+        "nieokreślony",
+        "Nieokreślona",
+        "nieokreślone",
+        "niepodany",
+        "nie podano",
+        "brak terminu",
+        "unspecified",
+        "not specified",
+        "unknown",
+        "TBD",
+        "—",
+    ):
+        assert _normalize_optional_str(sentinel) is None
+
+    assert _strip_decision_prefix("Decyzja: przesuwamy KSeF na przyszły rok.") == (
+        "Przesuwamy KSeF na przyszły rok."
+    )
+    assert _strip_decision_prefix("Decision - Approve AWS RDS budget") == (
+        "Approve AWS RDS budget"
+    )
+
+    chunk = Chunk(
+        chunk_index=0,
+        utterance_codes=["U001", "U002"],
+        text=(
+            "[U001] Anna: Decyzja: KSeF przesuwamy na przyszły rok.\n"
+            "[U002] Marek: Zaktualizuję dokumentację API."
+        ),
+        token_estimate=35,
+    )
+    llm = MockLLMClient()
+    llm.register_handler(
+        ChunkExtractionResponse,
+        lambda _msgs: ChunkExtractionResponse(
+            facts=[
+                RawExtractedFact(
+                    fact_type="decision",
+                    content="Decyzja: Przesunięcie wdrożenia KSeF na przyszły rok.",
+                    owner="nieokreślony",
+                    deadline="brak terminu",
+                    utterance_codes=["U001"],
+                    base_global_importance=0.9,
+                ),
+                RawExtractedFact(
+                    fact_type="action_item",
+                    content="Marek zaktualizuje dokumentację API.",
+                    owner="Marek",
+                    deadline="nie podano",
+                    utterance_codes=["U002"],
+                    base_global_importance=0.82,
+                ),
+            ]
+        ),
+    )
+
+    facts = await extract_chunk_facts(chunk, glossary=[], llm=llm, model="qwen3:4b")
+    assert len(facts) == 2
+    dec = next(f for f in facts if f.fact_type == "decision")
+    act = next(f for f in facts if f.fact_type == "action_item")
+    assert dec.content == "Przesunięcie wdrożenia KSeF na przyszły rok."
+    assert dec.owner is None
+    assert dec.deadline is None
+    assert act.owner == "Marek"
+    assert act.deadline is None
+
+
+@pytest.mark.asyncio
+async def test_reducer_deduplicates_same_owner_action_items_without_false_merges() -> None:
+    assert _owners_match("Marek", "Marek (Tech Lead)") is True
+    assert _owners_match("Marek", "Marka") is True
+    assert _owners_match("Kasia (Sales)", "Kasi") is True
+    assert _owners_match("Marek", "Marcin") is False
+    assert _owners_match("Zespół SRE", "Zespół QA") is False
+
+    class _ControlledActionEmbedMock(MockLLMClient):
+        async def embed_batch(self, texts: list[str], *, model: str | None = None):
+            self.embed_calls += 1
+            # 0 & 1: stub + concrete recap for Marek (cosine 0.60, merged via stub+topic rule)
+            # 2 & 3: same-owner Kasia tasks with cosine 0.70 + shared topic (merged via 0.66 rule)
+            # 4 & 5: Marek's two distinct tasks with conflicting deadlines (NOT merged!)
+            return [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.60, 0.80, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.70, float(np.sqrt(1.0 - 0.70**2))],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.72, 0.0, float(np.sqrt(1.0 - 0.72**2))],
+            ]
+
+    facts = [
+        ExtractedFact(
+            id="a-stub",
+            fact_type="action_item",
+            content="Marek, wpiszesz to do sprintu?",
+            owner="Marek",
+            deadline=None,
+            utterance_codes=["U012"],
+            base_global_importance=0.72,
+        ),
+        ExtractedFact(
+            id="a-recap",
+            fact_type="action_item",
+            content="Marek doda poprawkę wycieku pamięci K8s do bieżącego sprintu.",
+            owner="Marek (Tech Lead)",
+            deadline="do piątku 18 października",
+            utterance_codes=["U089"],
+            base_global_importance=0.88,
+        ),
+        ExtractedFact(
+            id="k-mid",
+            fact_type="action_item",
+            content="Kasia przygotuje ofertę cenową dla klienta NovaMart.",
+            owner="Kasia",
+            deadline="czwartek",
+            utterance_codes=["U030"],
+            base_global_importance=0.80,
+        ),
+        ExtractedFact(
+            id="k-end",
+            fact_type="action_item",
+            content="Kasia (Sales) wyśle zaktualizowaną ofertę NovaMart z warunkami SLA.",
+            owner="Kasia (Sales)",
+            deadline="do czwartku 17 października do 14:00",
+            utterance_codes=["U091"],
+            base_global_importance=0.86,
+        ),
+        ExtractedFact(
+            id="m-ssl",
+            fact_type="action_item",
+            content="Marek sprawdzi wygasający certyfikat SSL na środowisku produkcyjnym.",
+            owner="Marek",
+            deadline="do środy",
+            utterance_codes=["U041"],
+            base_global_importance=0.84,
+        ),
+        ExtractedFact(
+            id="m-rds",
+            fact_type="action_item",
+            content="Marek skonfiguruje replikę bazy danych AWS RDS przed weekendem.",
+            owner="Marek",
+            deadline="do poniedziałku",
+            utterance_codes=["U055"],
+            base_global_importance=0.83,
+        ),
+    ]
+
+    llm = _ControlledActionEmbedMock()
+    reduced, _ = await reduce_and_deduplicate_facts(
+        facts=facts,
+        llm=llm,
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        enable_embeddings=True,
+        sim_threshold=0.84,
+        auto_merge_threshold=0.93,
+    )
+
+    assert len(reduced) == 4
+    sprint_merged = next(f for f in reduced if "wycieku pamięci K8s" in f.content)
+    assert sprint_merged.utterance_codes == ["U012", "U089"]
+    assert sprint_merged.owner == "Marek (Tech Lead)"
+    assert sprint_merged.deadline == "do piątku 18 października"
+    assert not sprint_merged.content.endswith("?")
+
+    novamart_merged = next(f for f in reduced if "NovaMart" in f.content)
+    assert novamart_merged.utterance_codes == ["U030", "U091"]
+    assert novamart_merged.deadline == "do czwartku 17 października do 14:00"
+    assert "warunkami SLA" in novamart_merged.content
+
+    # Marek's two distinct tasks (SSL vs RDS, different deadlines) remain separate!
+    assert any("certyfikat SSL" in f.content for f in reduced)
+    assert any("AWS RDS" in f.content for f in reduced)
+
+
+@pytest.mark.asyncio
+async def test_extractor_numeric_guard_sentence_scoped_deadlines_and_1st_person_cleanup() -> None:
+    chunk_text = (
+        "[U019] Kasia: NovaMart chce podpisać aneks na 320 tys. PLN rocznie.\n"
+        "[U031] Piotr: Mamy sporo pracy w infrastrukturze dla dużych klientów.\n"
+        "[U036] Anna: Stabilność na 25 października, a faktury zbiorcze w listopadzie.\n"
+        "[U049] Anna: Piotr do wtorku zamyka dyżur on-call i wysyła mi dane. "
+        "Kasia wysyła dziś prośbę do NovaMart. Ja biorę na siebie rozmowę z CFO."
+    )
+    assert _has_ungrounded_metric_number("200000 PLN miesięczny koszt infrastruktury", chunk_text)
+    assert not _has_ungrounded_metric_number(
+        "Aneks NovaMart na 320 tysięcy złotych rocznie",
+        chunk_text,
+    )
+    assert (
+        _clear_conflicting_decision_deadline(
+            "Wypuśczenie faktur zbiorczych w listopadzie",
+            "do 25 października",
+        )
+        is None
+    )
+    assert (
+        _clear_conflicting_decision_deadline(
+            "Wypuśczenie stabilności na 25 października",
+            "do 25 października",
+        )
+        == "do 25 października"
+    )
+    assert _clean_first_person_phrasing(
+        "Anna biorę na siebie potwierdzenie budżetu na replikę"
+    ) == "Anna odpowiada za potwierdzenie budżetu na replikę"
+    assert _clean_first_person_phrasing(
+        "Piotr wysyła mi dane do rewizji widełek"
+    ) == "Piotr wysyła dane do rewizji widełek"
+
+    # Multi-sentence recap: Anna's sentence has NO deadline -> must NOT inherit Piotr's "do wtorku"!
+    _owner, anna_dl = extract_action_owner_and_deadline(
+        "Anna odpowiada za rozmowę z CFO.",
+        speaker="Anna",
+        utterance_text=(
+            "Piotr do wtorku zamyka dyżur on-call i wysyła mi dane. "
+            "Kasia wysyła dziś prośbę do NovaMart. Ja biorę na siebie rozmowę z CFO."
+        ),
+    )
+    assert anna_dl is None
+
+    chunk = Chunk(
+        chunk_index=0,
+        utterance_codes=["U019", "U031", "U036", "U049"],
+        text=chunk_text,
+        token_estimate=90,
+    )
+    llm = MockLLMClient()
+    llm.register_handler(
+        ChunkExtractionResponse,
+        lambda _msgs: ChunkExtractionResponse(
+            facts=[
+                RawExtractedFact(
+                    fact_type="metric",
+                    content="200000 PLN miesięczny koszt infrastruktury dla NovaMart",
+                    utterance_codes=["U031"],
+                    base_global_importance=0.75,
+                ),
+                RawExtractedFact(
+                    fact_type="metric",
+                    content="320 tysięcy złotych rocznie",
+                    utterance_codes=["U019"],
+                    base_global_importance=0.85,
+                ),
+                RawExtractedFact(
+                    fact_type="decision",
+                    content="Wypuśczenie faktur zbiorczych w listopadzie",
+                    deadline="do 25 października",
+                    utterance_codes=["U036"],
+                    base_global_importance=0.88,
+                ),
+            ]
+        ),
+    )
+
+    facts = await extract_chunk_facts(chunk, glossary=[], llm=llm, model="qwen3:4b")
+    assert len(facts) == 2
+    assert not any("200000" in f.content for f in facts)
+    novamart = next(f for f in facts if f.fact_type == "metric")
+    assert "NovaMart" in novamart.content
+    assert "320" in novamart.content
+    dec = next(f for f in facts if f.fact_type == "decision")
+    assert dec.deadline is None
+
+
+@pytest.mark.asyncio
+async def test_reducer_merges_adjacent_stub_and_soft_weekday_same_topic_actions() -> None:
+    facts = [
+        ExtractedFact(
+            id="m-stub",
+            fact_type="action_item",
+            content="Marek wyśle do sprintu",
+            owner="Marek",
+            deadline="na Q4",
+            utterance_codes=["U017"],
+            base_global_importance=0.80,
+        ),
+        ExtractedFact(
+            id="m-full",
+            fact_type="action_item",
+            content="Marek rozpisuje jutro zadania na PgBouncer, indeksy i replikę bazy",
+            owner="Marek",
+            deadline="do jutra",
+            utterance_codes=["U018"],
+            base_global_importance=0.88,
+        ),
+        ExtractedFact(
+            id="k-mid",
+            fact_type="action_item",
+            content="Kasia wyśle do CFO NovaMart przykładową fakturę i listę wymogów",
+            owner="Kasia",
+            deadline="do piątku",
+            utterance_codes=["U024"],
+            base_global_importance=0.78,
+        ),
+        ExtractedFact(
+            id="k-recap",
+            fact_type="action_item",
+            content="Kasia wysyła dziś prośbę do NovaMart o wymogi prawne faktur w Czechach",
+            owner="Kasia",
+            deadline="dziś",
+            utterance_codes=["U049"],
+            base_global_importance=0.86,
+        ),
+        ExtractedFact(
+            id="a-mid",
+            fact_type="action_item",
+            content="Anna skonsultuje faktury z księgowością zewnętrzną i działem prawnym",
+            owner="Anna",
+            deadline="do piątku",
+            utterance_codes=["U024"],
+            base_global_importance=0.76,
+        ),
+        ExtractedFact(
+            id="a-recap",
+            fact_type="action_item",
+            content=(
+                "Anna odpowiada za konsultację prawną w sprawie Czech i KSeF oraz rozmowę z CFO"
+            ),
+            owner="Anna",
+            deadline="do wtorku",
+            utterance_codes=["U049"],
+            base_global_importance=0.88,
+        ),
+    ]
+
+    llm = MockLLMClient()
+    reduced, _ = await reduce_and_deduplicate_facts(
+        facts=facts,
+        llm=llm,
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        enable_embeddings=False,
+    )
+    assert len(reduced) == 3
+    by_owner = {f.owner: f for f in reduced}
+    assert by_owner["Marek"].utterance_codes == ["U017", "U018"]
+    assert "PgBouncer" in by_owner["Marek"].content
+    assert by_owner["Kasia"].utterance_codes == ["U024", "U049"]
+    assert by_owner["Anna"].utterance_codes == ["U024", "U049"]

@@ -255,13 +255,259 @@ def sanitize_utterance_codes(
     return cleaned
 
 
+_NULL_FIELD_SENTINELS = frozenset(
+    {
+        "none",
+        "null",
+        "n/a",
+        "brak",
+        "brak terminu",
+        "brak danych",
+        "-",
+        "—",
+        "–",
+        "nieokreślony",
+        "nieokreślona",
+        "nieokreślone",
+        "nieokreslony",
+        "nieokreslona",
+        "nieokreslone",
+        "niepodany",
+        "niepodana",
+        "niepodane",
+        "nie podano",
+        "nieznany",
+        "nieznana",
+        "nieznane",
+        "unspecified",
+        "not specified",
+        "unknown",
+        "tbd",
+    }
+)
+
+_DECISION_PREFIX_RE = re.compile(
+    r"^(?:decyzja|decision)\s*[:\-–—]\s*",
+    flags=re.IGNORECASE,
+)
+
+_FIRST_PERSON_WITH_OWNER_RE = re.compile(
+    r"^([A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]{1,24}(?:\s*\([^)]{1,30}\))?)\s+"
+    r"(?:biorę|biore|wezmę|wezme)\s+na\s+siebie(?:\s*[,:\-–—]\s*|\s+)",
+    flags=re.IGNORECASE,
+)
+
+_FIRST_PERSON_LEAD_RE = re.compile(
+    r"^(?:biorę|biore|wezmę|wezme)\s+na\s+siebie(?:\s*[,:\-–—]\s*|\s+)",
+    flags=re.IGNORECASE,
+)
+
+_FIRST_PERSON_DATIVE_LEAK_RE = re.compile(
+    r"\b(wysyła|wysyla|wyśle|wysle|prześle|przesle|przekaże|przekaze|"
+    r"dostarczy|podeśle|podesle)\s+mi\b",
+    flags=re.IGNORECASE,
+)
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+_NUM_UNIT_RE = re.compile(
+    r"(?<!\w)(\d{1,3}(?:[\s\u00a0]\d{3})+|\d+(?:[.,]\d+)?)\s*"
+    r"(tys\.?|tysięcy|tysiecy|tysiące|tysiace|mln|milion\w*|k\b|%|procent\w*|"
+    r"pln|zł\w*|zl\w*|usd|\$|eur|€|ms|milisekund\w*|req/s)?",
+    flags=re.IGNORECASE,
+)
+
+_MONTH_QUARTER_CANON: tuple[tuple[str, str], ...] = (
+    ("stycz", "m01"),
+    ("jan", "m01"),
+    ("lut", "m02"),
+    ("feb", "m02"),
+    ("marc", "m03"),
+    ("mar", "m03"),
+    ("kwiet", "m04"),
+    ("apr", "m04"),
+    ("maj", "m05"),
+    ("may", "m05"),
+    ("czerw", "m06"),
+    ("jun", "m06"),
+    ("lipc", "m07"),
+    ("lipie", "m07"),
+    ("jul", "m07"),
+    ("sierp", "m08"),
+    ("aug", "m08"),
+    ("wrze", "m09"),
+    ("sep", "m09"),
+    ("paździ", "m10"),
+    ("pazdzi", "m10"),
+    ("oct", "m10"),
+    ("listop", "m11"),
+    ("nov", "m11"),
+    ("grud", "m12"),
+    ("dec", "m12"),
+    ("q1", "q1"),
+    ("q2", "q2"),
+    ("q3", "q3"),
+    ("q4", "q4"),
+)
+
+_SIMPLE_TOKEN_RE = re.compile(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,}")
+
+_EXTRACT_STOPWORDS = frozenset(
+    {
+        "dla",
+        "oraz",
+        "przed",
+        "przy",
+        "przez",
+        "jest",
+        "będzie",
+        "bedzie",
+        "musi",
+        "trzeba",
+        "należy",
+        "nalezy",
+        "jako",
+        "tego",
+        "sprawie",
+        "the",
+        "and",
+        "for",
+        "with",
+        "will",
+        "from",
+        "that",
+        "this",
+    }
+)
+
+
 def _normalize_optional_str(value: str | None) -> str | None:
     if value is None:
         return None
-    stripped = value.strip()
-    if not stripped or stripped.lower() in {"none", "null", "n/a", "brak", "-"}:
+    stripped = " ".join(value.split()).strip()
+    if not stripped or stripped.lower() in _NULL_FIELD_SENTINELS:
         return None
     return stripped
+
+
+def _strip_decision_prefix(content: str) -> str:
+    """Remove redundant leading ``Decyzja:`` / ``Decision:`` labels from decision facts."""
+    cleaned = _DECISION_PREFIX_RE.sub("", content.strip(), count=1).strip()
+    if not cleaned:
+        return content.strip()
+    if cleaned[0].islower():
+        cleaned = cleaned[0].upper() + cleaned[1:]
+    return cleaned
+
+
+def _clean_first_person_phrasing(content: str) -> str:
+    """Rewrite leaked 1st-person speech ('biorę na siebie', 'wysyła mi') into neutral phrasing."""
+    cleaned = content.strip()
+    if not cleaned:
+        return cleaned
+
+    m_owner = _FIRST_PERSON_WITH_OWNER_RE.match(cleaned)
+    if m_owner:
+        owner_label = m_owner.group(1).strip()
+        rest = cleaned[m_owner.end() :].strip()
+        if rest:
+            cleaned = f"{owner_label} odpowiada za {rest}"
+    else:
+        m_lead = _FIRST_PERSON_LEAD_RE.match(cleaned)
+        if m_lead:
+            rest = cleaned[m_lead.end() :].strip()
+            if rest:
+                cleaned = rest[0].upper() + rest[1:] if rest[0].islower() else rest
+
+    cleaned = _FIRST_PERSON_DATIVE_LEAK_RE.sub(r"\1", cleaned)
+    return cleaned
+
+
+def _extract_scaled_numbers(text: str) -> tuple[set[float], set[float]]:
+    """Return ``(all_values, significant_values)`` normalized across space/comma/tys./k/mln."""
+    all_vals: set[float] = set()
+    sig_vals: set[float] = set()
+    for match in _NUM_UNIT_RE.finditer(text):
+        raw_num = match.group(1).replace(" ", "").replace("\u00a0", "").replace(",", ".")
+        unit = (match.group(2) or "").strip().lower()
+        try:
+            val = float(raw_num)
+        except ValueError:
+            continue
+        all_vals.add(val)
+        scaled: list[float] = [val]
+        if unit.startswith("tys") or unit == "k":
+            scaled.append(val * 1_000.0)
+        elif unit.startswith("mln") or unit.startswith("milion"):
+            scaled.append(val * 1_000_000.0)
+        elif val >= 1000.0 and val % 1000.0 == 0.0:
+            scaled.append(val / 1_000.0)
+        elif val >= 1_000_000.0 and val % 1_000_000.0 == 0.0:
+            scaled.append(val / 1_000_000.0)
+        all_vals.update(scaled)
+
+        has_currency_or_pct = bool(
+            unit
+            and (
+                unit in {"%", "pln", "usd", "$", "eur", "€", "ms", "req/s"}
+                or unit.startswith(("procent", "zł", "zl", "tys", "mln", "milion", "milisekund"))
+            )
+        )
+        if val >= 10.0 or has_currency_or_pct:
+            sig_vals.add(val)
+    return all_vals, sig_vals
+
+
+def _has_ungrounded_metric_number(content: str, chunk_text: str) -> bool:
+    """Return True if a ``metric`` fact cites a significant number absent from ``chunk_text``."""
+    fact_all, fact_sig = _extract_scaled_numbers(content)
+    if not fact_sig:
+        return False
+    chunk_all, _ = _extract_scaled_numbers(chunk_text)
+    if not chunk_all:
+        return True
+
+    for val in fact_sig:
+        candidates = {val}
+        if val >= 1000.0:
+            candidates.add(val / 1_000.0)
+        if val >= 1_000_000.0:
+            candidates.add(val / 1_000_000.0)
+        if val < 10_000.0:
+            candidates.add(val * 1_000.0)
+        matched = any(
+            any(abs(cand - c_val) <= max(1e-3, 1e-4 * max(abs(cand), 1.0)) for c_val in chunk_all)
+            for cand in candidates
+        )
+        if not matched:
+            return True
+    _ = fact_all
+    return False
+
+
+def _extract_month_quarter_tags(text: str | None) -> set[str]:
+    if not text:
+        return set()
+    lowered = text.lower()
+    tags: set[str] = set()
+    for needle, canon in _MONTH_QUARTER_CANON:
+        if needle.startswith("q"):
+            if re.search(rf"(?<!\w){needle}(?!\w)", lowered):
+                tags.add(canon)
+        elif re.search(rf"(?<!\w){re.escape(needle)}", lowered):
+            tags.add(canon)
+    return tags
+
+
+def _clear_conflicting_decision_deadline(content: str, deadline: str | None) -> str | None:
+    """Drop a decision's ``deadline`` if it contradicts a month/quarter already in ``content``."""
+    if not deadline:
+        return None
+    content_tags = _extract_month_quarter_tags(content)
+    deadline_tags = _extract_month_quarter_tags(deadline)
+    if content_tags and deadline_tags and not (content_tags & deadline_tags):
+        return None
+    return deadline
 
 
 def _normalize_tags(tags: list[str]) -> list[str]:
@@ -375,6 +621,52 @@ def _extract_deadline_from_text(text: str) -> str | None:
     return None
 
 
+def _select_relevant_sentences(
+    text: str,
+    owner: str | None,
+    content: str,
+) -> str:
+    """Scope multi-sentence recap utterances strictly to sentences matching owner/action."""
+    stripped = text.strip()
+    if not stripped:
+        return ""
+    sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(stripped) if s.strip()]
+    if len(sentences) <= 1:
+        return stripped
+
+    owner_stem = ""
+    if owner:
+        first_word = re.sub(r"\s*\([^)]*\)", "", owner).strip().lower().split()
+        if first_word:
+            w = first_word[0]
+            owner_stem = w[:-2] + "k" if len(w) >= 5 and w.endswith("ek") else w[:4]
+
+    content_stems = {
+        tok[:4]
+        for tok in _SIMPLE_TOKEN_RE.findall(content.lower())
+        if tok not in _EXTRACT_STOPWORDS and (not owner_stem or not tok.startswith(owner_stem))
+    }
+
+    matched: list[str] = []
+    for sent in sentences:
+        sent_lower = sent.lower()
+        sent_tokens = _SIMPLE_TOKEN_RE.findall(sent_lower)
+        sent_stems = {tok[:4] for tok in sent_tokens if tok not in _EXTRACT_STOPWORDS}
+        owner_hit = bool(
+            owner_stem
+            and any(
+                tok.startswith(owner_stem)
+                or (len(tok) >= 5 and tok.endswith("ek") and (tok[:-2] + "k") == owner_stem)
+                for tok in sent_tokens
+            )
+        )
+        overlap = len(content_stems & sent_stems)
+        if owner_hit or overlap >= 2:
+            matched.append(sent)
+
+    return " ".join(matched)
+
+
 def extract_action_owner_and_deadline(
     content: str,
     quote: str = "",
@@ -392,40 +684,76 @@ def extract_action_owner_and_deadline(
     if owner is None and speaker:
         clean_speaker = _normalize_optional_str(speaker)
         if clean_speaker and clean_speaker.lower() not in {"unknown", "nieznany", "speaker"}:
-            check_first_person = f"{quote} {utterance_text} {content}"
+            scoped_utt = _select_relevant_sentences(utterance_text, None, content)
+            check_first_person = f"{content} {scoped_utt or quote}"
             if _FIRST_PERSON_COMMIT_RE.search(check_first_person):
                 owner = clean_speaker
 
-    deadline: str | None = None
-    for source in (content, quote, utterance_text):
-        deadline = _extract_deadline_from_text(source)
-        if deadline:
-            break
+    deadline: str | None = _extract_deadline_from_text(content)
+    if deadline is None:
+        scoped_quote = _select_relevant_sentences(quote, owner, content)
+        scoped_utt = _select_relevant_sentences(utterance_text, owner, content)
+        for source in (scoped_quote, scoped_utt):
+            if not source:
+                continue
+            deadline = _extract_deadline_from_text(source)
+            if deadline:
+                break
 
     return owner, deadline
 
 
 def _expand_terse_fragment(content: str, quote: str, utterance_text: str = "") -> str:
-    """Replace bare 1-4 word fragments (e.g. '15 października', '180 tys. PLN') with context."""
+    """Replace bare metric/date fragments (<=6 words) with full grounded sentence context."""
     clean_content = content.strip()
     if not clean_content:
         return clean_content
     content_words = len(clean_content.split())
-    if content_words > 4:
+    if content_words > 6:
+        return clean_content
+    if content_words >= 5 and len(clean_content) > 45:
         return clean_content
 
     needle = clean_content.strip(".,:;!?\"'()[] ").lower()
     if not needle:
         return clean_content
 
+    fact_nums, _ = _extract_scaled_numbers(clean_content)
+
     for candidate in (utterance_text.strip(), quote.strip()):
         if not candidate:
             continue
+        sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(candidate) if s.strip()]
+        # 1) Prefer sentence-level match (substring or matching numeric signature)
+        for idx, sent in enumerate(sentences):
+            sent_lower = sent.lower()
+            sent_nums, _ = _extract_scaled_numbers(sent)
+            has_match = needle in sent_lower or bool(fact_nums and (fact_nums & sent_nums))
+            if not has_match:
+                continue
+            expanded = sent
+            if (
+                len(expanded) < 70
+                and idx > 0
+                and len(sentences[idx - 1]) + len(expanded) + 1 <= 280
+            ):
+                expanded = f"{sentences[idx - 1]} {expanded}"
+            elif (
+                len(expanded) < 70
+                and idx + 1 < len(sentences)
+                and len(expanded) + len(sentences[idx + 1]) + 1 <= 280
+            ):
+                expanded = f"{expanded} {sentences[idx + 1]}"
+            if len(expanded.split()) >= max(5, content_words + 3) and len(expanded) <= 280:
+                return expanded
+
+        # 2) Fallback to full candidate if compact enough
         cand_words = len(candidate.split())
+        cand_nums, _ = _extract_scaled_numbers(candidate)
         if (
             cand_words >= max(5, content_words + 3)
-            and len(candidate) <= 220
-            and needle in candidate.lower()
+            and len(candidate) <= 280
+            and (needle in candidate.lower() or bool(fact_nums and (fact_nums & cand_nums)))
         ):
             return candidate
     return clean_content
@@ -459,34 +787,51 @@ async def extract_chunk_facts(
 
     system_prompt = (
         "You are a precision meeting fact extractor.\n"
-        "Extract the 5-8 highest-signal, concrete, grounded facts from the provided transcript "
-        "chunk regardless of any specific job role (the transcript may be Polish, English, or "
-        "mixed Ponglish).\n"
+        "Extract 6-9 rich, self-contained, consolidated facts from dense transcript chunks "
+        "(fewer only if the chunk is short or sparse; never exceed 12 facts) regardless of any "
+        "specific job role (the transcript may be Polish, English, or mixed Ponglish).\n"
         "Fact types:\n"
-        "- `decision`: agreed decision or commitment.\n"
+        "- `decision`: EVERY agreed decision, release commitment, budget/cost approval, AND "
+        "explicit deferral or out-of-scope decision (e.g. postponing compliance, integration, "
+        "or redesign to next year or a later quarter, or approving cloud/infrastructure spend). "
+        "Do NOT prefix content with 'Decyzja:' or 'Decision:'. Only set `deadline` if that exact "
+        "decision has a deadline matching its text.\n"
         "- `action_item`: concrete task assigned to an owner. For EVERY `action_item`, ALWAYS "
         "populate `owner` (person, role, or team — including the speaking person when they commit "
-        "in first person such as 'Wyślę...' / 'I will...') and `deadline` (exact due date/time "
-        "such as 'do jutra do 12:00' or 'do czwartku 10 października') whenever stated; set null "
-        "ONLY when genuinely absent.\n"
-        "- `risk`: risk, blocker, SLA/security/delivery concern, or external dependency.\n"
+        "in first person such as 'Wyślę...' / 'Biorę na siebie...' / 'I will...') and `deadline` "
+        "(ONLY the deadline belonging specifically to that person's task, never another person's "
+        "deadline from the same summary utterance); set JSON null ONLY when genuinely absent "
+        "(NEVER write 'nieokreślony', 'brak terminu', 'unknown', or 'TBD').\n"
+        "- `risk`: technical incident, outage, blocker, SLA/security/legal/staffing/delivery "
+        "risk, or external dependency.\n"
         "- `open_question`: unresolved question needing follow-up or future decision.\n"
-        "- `metric`: concrete budget, KPI, timeline date, headcount, or quantitative figure.\n"
+        "- `metric`: concrete business, product, or technical numbers/KPIs (revenue/MRR, deal "
+        "values, churn %, SLA %, latency/req/s, UX drop-off %, support ticket counts, cloud costs, "
+        "marketing leads/CPL, hiring pipeline/salary band %). NEVER invent or calculate numbers "
+        "not explicitly stated in the transcript!\n"
         "- `discussion_point`: substantive technical, product, staffing, or client topic.\n"
         "Strict rules:\n"
-        "- Consolidate related details from the same utterance or exchange into ONE concise fact "
-        "(target 5-8 facts total for this chunk; NEVER exceed 10 facts). Prioritize decisions, "
-        "action items, risks, open questions, and key metrics; avoid redundant low-value "
-        "`discussion_point` fluff.\n"
-        "- Every `content` MUST be a complete, concise, self-contained statement with clear "
-        "subject and context — NEVER emit a bare date (e.g. '15 października'), bare number "
-        "(e.g. '800 req/s'), or bare currency amount (e.g. '180 tys. PLN') without explaining "
-        "what it refers to.\n"
+        "- CONSOLIDATE related same-topic figures from the same exchange into ONE rich fact "
+        "instead of emitting 3-4 tiny fragmented micro-metrics (e.g. combine MRR growth + "
+        "clients into one fact; combine load req/s + latency ms into one fact; combine recruiting "
+        "pipeline + salary band increase into one fact; combine campaign leads + demos + CPL into "
+        "one fact).\n"
+        "- Capture ALL decisions (including deferrals/out-of-scope rulings and budget approvals), "
+        "ALL concrete business/technical metrics with exact verbatim numbers, ALL action items, "
+        "and ALL major technical/operational/staffing/legal risks.\n"
+        "- ALWAYS write every `content` in grammatically correct, neutral 3rd-person or Polish "
+        "infinitive form (e.g. 'Trzech kandydatów na etapie technicznym...', 'Kasia wyśle...'). "
+        "NEVER write 1st-person speech ('Biorę na siebie...', 'Wyślę...', 'wysyła mi...') and "
+        "NEVER copy raw dialog questions ('Marek, wpiszesz to do sprintu?').\n"
+        "- Every `content` MUST be a complete, self-contained sentence with clear subject and "
+        "context — NEVER emit bare fragments like '320 tysięcy złotych rocznie' or '850 zapytań "
+        "na sekundę' without naming what client, contract, or system it refers to.\n"
         "- IMPORTANT: Match the transcript's language verbatim — if the transcript is in Polish, "
         "write every `content` and `deadline` in Polish (do NOT translate to English).\n"
         "- Cite ONLY utterance codes that appear verbatim in this chunk.\n"
-        "- Rate `base_global_importance` in [0.0, 1.0] (decisions/critical actions ~0.85-0.95, "
-        "major risks ~0.75-0.90, side details ~0.3-0.55).\n"
+        "- Rate `base_global_importance` in [0.0, 1.0]: decisions/critical actions ~0.85-0.95, "
+        "major risks & key business/technical metrics ~0.75-0.90, minor individual logistics "
+        "(e.g. a single person's temporary weekend laptop/travel availability) ~0.35-0.45.\n"
         "- Return compact JSON matching the schema strictly."
     )
 
@@ -524,8 +869,15 @@ async def extract_chunk_facts(
         utt_text = primary_entry[1] if primary_entry else ""
         quote = build_deterministic_quote(codes, chunk_speakers)
         content = _expand_terse_fragment(raw_content, quote, utterance_text=utt_text)
+        if raw.fact_type == "metric" and _has_ungrounded_metric_number(content, chunk.text):
+            # Drop hallucinated metric figures not grounded anywhere in the source chunk.
+            continue
+        if raw.fact_type == "decision":
+            content = _strip_decision_prefix(content)
         owner = _normalize_optional_str(raw.owner)
         deadline = _normalize_optional_str(raw.deadline)
+        if raw.fact_type == "decision":
+            deadline = _clear_conflicting_decision_deadline(content, deadline)
         if raw.fact_type == "action_item" and (owner is None or deadline is None):
             speaker_name: str | None = (
                 primary_entry[0] if len(codes) == 1 and primary_entry else None
@@ -538,6 +890,7 @@ async def extract_chunk_facts(
             )
             owner = owner or inferred_owner
             deadline = deadline or inferred_deadline
+        content = _clean_first_person_phrasing(content)
         importance = max(0.0, min(1.0, float(raw.base_global_importance)))
         extracted.append(
             ExtractedFact(

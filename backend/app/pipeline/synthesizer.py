@@ -196,7 +196,7 @@ _EN_BOILERPLATE_WORDS = frozenset(
 )
 
 _require_all_properties = require_all_properties_in_schema
-_FAST_SUMMARY_NUM_PREDICT = 260
+_FAST_SUMMARY_NUM_PREDICT = 380
 _SUMMARY_LABEL_PREFIX_RE = re.compile(
     r"^(?:executive\s+summary|podsumowanie\s+wykonawcze|podsumowanie|summary)\s*[:\-–—]\s*",
     flags=re.IGNORECASE,
@@ -411,8 +411,16 @@ def _pick_inclusion_reason(matched: Sequence[SelectedFact]) -> InclusionReason:
     return max((sf.inclusion_reason for sf in matched), key=lambda r: _REASON_PRIORITY.get(r, 0))
 
 
+_FIRST_PERSON_TASK_PREFIX_RE = re.compile(
+    r"^(?:(?:biorę|biore|wezmę|wezme)\s+na\s+siebie(?:\s*[,:\-–—]\s*|\s+)|"
+    r"odpowiada\s+za\s+|"
+    r"(?:i'll|i\s+will)\s+take\s+(?:care\s+of|ownership\s+of)\s+)",
+    flags=re.IGNORECASE,
+)
+
+
 def _derive_action_task(text: str, owner: str | None, deadline: str | None) -> str:
-    """Cleanly strip redundant leading owner prefix and trailing deadline from action text."""
+    """Cleanly strip leading owner prefix, 1st-person boilerplate, and trailing deadline."""
     cleaned = " ".join(text.split()).strip()
     if not cleaned:
         return ""
@@ -420,20 +428,49 @@ def _derive_action_task(text: str, owner: str | None, deadline: str | None) -> s
     candidate = cleaned
     if owner:
         owner_clean = owner.strip()
+        owner_variants: list[str] = []
         if owner_clean:
+            owner_variants.append(owner_clean)
+            no_parens = re.sub(r"\s*\([^)]*\)\s*$", "", owner_clean).strip()
+            if no_parens and no_parens != owner_clean:
+                owner_variants.append(no_parens)
+            first_name = no_parens.split()[0] if no_parens else ""
+            if first_name and len(first_name) >= 3 and first_name not in owner_variants:
+                owner_variants.append(first_name)
+
+        for variant in owner_variants:
             stripped = re.sub(
-                rf"^{re.escape(owner_clean)}(?:\s*[:\-–—]\s*|\s+)",
+                rf"^{re.escape(variant)}(?:\s*[,:\-–—]\s*|\s+)",
                 "",
                 candidate,
                 count=1,
                 flags=re.IGNORECASE,
             ).strip()
-            if len(stripped) >= 10 and len(stripped.split()) >= 2:
+            if stripped != candidate and len(stripped) >= 10 and len(stripped.split()) >= 2:
                 candidate = stripped
+                break
+
+    stripped_fp = _FIRST_PERSON_TASK_PREFIX_RE.sub("", candidate, count=1).strip()
+    if stripped_fp != candidate and len(stripped_fp) >= 8 and len(stripped_fp.split()) >= 2:
+        candidate = stripped_fp
 
     if deadline:
         deadline_clean = deadline.strip()
         if deadline_clean:
+            stripped_lead = re.sub(
+                rf"^{re.escape(deadline_clean)}(?:\s*[,:\-–—]\s*|\s+)",
+                "",
+                candidate,
+                count=1,
+                flags=re.IGNORECASE,
+            ).strip()
+            if (
+                stripped_lead != candidate
+                and len(stripped_lead) >= 10
+                and len(stripped_lead.split()) >= 2
+            ):
+                candidate = stripped_lead
+
             stripped = re.sub(
                 rf"(?:[,;:\-–—]?\s+){re.escape(deadline_clean)}[.!?\s]*$",
                 "",
@@ -765,17 +802,30 @@ async def _generate_fast_executive_summary(
         suffix = f" ({', '.join(extras)})" if extras else ""
         fact_lines.append(f"- [{f.fact_type}] {f.content.strip()}{suffix}")
 
+    focus_preview = ", ".join(role.focus_topics[:5]) if role.focus_topics else "general outcomes"
+    polish_grammar_note = (
+        " Write natural, idiomatic, grammatically correct Polish with proper declension of "
+        "names and nouns (e.g. 'dla Marka', 'ryzyka' — NEVER broken forms like 'dla Marek' "
+        "or 'ryzykum')."
+        if resolved_lang == "pl"
+        else ""
+    )
     system_prompt = (
-        f"You write a concise 2-3 sentence executive summary strictly in {lang_label} "
-        "from verified meeting facts. Return JSON with a single `executive_summary` string "
-        "containing plain prose only — no headings, no bullet lists, no markdown formatting, "
-        "no utterance codes, and no chain-of-thought. Capture the main meeting topic, key "
-        "decisions, next steps, and critical risks strictly from the provided facts without "
-        "inventing any details or echoing instructions."
+        f"You write a concise 2-3 sentence executive summary (max 65 words) strictly in "
+        f"{lang_label} from verified meeting facts. Return JSON with a single `executive_summary` "
+        "string containing plain prose only — no headings, no bullet lists, no markdown "
+        "formatting, no utterance codes, and no chain-of-thought. "
+        "STRICT FACTUALITY: use ONLY exact dates, deadlines, numbers, and names explicitly "
+        "written in the provided facts — NEVER invent, calculate, or guess specific calendar "
+        "dates (e.g. NEVER convert 'przed końcem października' into '30 października')."
+        f"{polish_grammar_note} "
+        f"Capture the main meeting topic, key decisions, next steps, and critical risks, "
+        f"tailoring emphasis slightly to the reader's role ({role.name}). "
+        "Never echo instructions."
     )
     user_prompt = (
         f"Meeting title: {meeting_title}\n"
-        f"Target role: {role.name}\n"
+        f"Target role: {role.name} (focus: {focus_preview})\n"
         f"Facts:\n" + "\n".join(fact_lines)
     )
 

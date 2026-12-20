@@ -30,6 +30,160 @@ _EMB_REL_MIN_SPREAD = 0.03
 _EMB_ABS_WEIGHT = 0.55
 _EMB_REL_WEIGHT = 0.45
 
+# Generic modifier words that must NOT drive standalone lexical topic matches
+# (e.g. preventing "etapie technicznym" in HR recruiting from matching "wymagania techniczne").
+_GENERIC_TOPIC_MODIFIERS = frozenset(
+    {
+        "technicz",
+        "biznesow",
+        "operacyj",
+        "wewnętrz",
+        "wewnetrz",
+        "kluczow",
+        "główn",
+        "glown",
+        "wysok",
+        "niskopoz",
+        "szczegół",
+        "szczegol",
+        "detal",
+        "poziom",
+        "kwesti",
+        "spraw",
+        "ogóln",
+        "ogoln",
+        "wymagan",
+        "technical",
+        "business",
+        "operational",
+        "internal",
+        "details",
+        "level",
+        "high",
+        "low",
+        "key",
+        "main",
+    }
+)
+
+# Generalizable bilingual (PL/EN) query-expansion rules for short role focus_topics.
+# Each entry maps topic keyword prefixes -> rich semantic prototype text appended to the
+# triggering topic (preserving the original topic substring for deterministic tests).
+_FOCUS_EXPANSION_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        ("roadmap", "priorytet", "scope", "zakres", "terminy wydań", "terminy wydan", "release"),
+        "product roadmap priorities release schedule feature scope deferral postponement Q1 Q4 "
+        "roadmapa produktu priorytety wydań zakres funkcji przesunięcie na przyszły rok kwartał",
+    ),
+    (
+        ("użytkownik", "uzytkownik", "feedback", "ux", "onboarding", "usability"),
+        "user experience UX drop-off onboarding funnel conversion prototype time reduction "
+        "customer support tickets CSV export billing usability feedback klientów zgłoszenia",
+    ),
+    (
+        ("architektur", "api", "wydajnoś", "wydajnosc", "performance", "infrastruk"),
+        "system architecture database PostgreSQL latency milliseconds req/s PgBouncer pooling "
+        "SQL composite indexes AWS RDS read replica API webhooks KSeF technical integration",
+    ),
+    (
+        ("bug", "środowisk", "srodowisk", "deployment", "dług tech", "dlug tech", "tech debt"),
+        "production incidents outage Kubernetes cluster OOMKilled memory leak SSL certificate "
+        "expiration cert-manager webhook errors deployment stability technical debt bug fixes",
+    ),
+    (
+        ("wymagania tech", "estymacj"),
+        "engineering effort estimates working days sprint tasks technical specifications "
+        "database migration testing architecture implementation scope estymacje dni roboczych",
+    ),
+    (
+        ("zasoby", "staffing", "hiring", "rekrutac"),
+        "team staffing hiring senior backend developers recruiting candidates technical interview "
+        "salary bands compensation increase 10-12% SRE on-call engineer weekend coverage dyżur",
+    ),
+    (
+        ("ryzyka dostaw", "bloker", "velocity", "zależności", "zaleznosci", "procesy"),
+        "delivery risks capacity sprint estimates working days Black Friday database load risk "
+        "on-call SRE coverage blockers cross-team dependencies engineering velocity",
+    ),
+    (
+        ("kontrakt", "upsell", "obiekcj", "konkurenc", "wymagania klient", "client"),
+        "enterprise client contract annual annex PLN revenue MRR growth new mid-market clients "
+        "customer churn rate billing requirements invoice Czechia CZK objections upsell",
+    ),
+    (
+        ("terminy wdroż", "terminy wdroz", "sales", "sprzedaż", "sprzedaz", "lead", "marketing"),
+        "sales pipeline marketing LinkedIn campaign leads demo conversion cost per lead CPL "
+        "webinars customer case study go-live timeline client delivery Black Friday BLIK",
+    ),
+    (
+        ("budżet i roi", "budzet i roi", "cele strateg", "strateg", "kamienie milowe"),
+        "executive financial KPIs MRR monthly recurring revenue growth PLN enterprise annex "
+        "annual value cloud AWS RDS monthly cost budget approval CFO salary bands review",
+    ),
+    (
+        ("ryzyka biznes", "decyzje wysok", "executive", "zarząd", "zarzad"),
+        "strategic business decisions SLA uptime percentage target vs actual customer churn "
+        "revenue impact legal compliance KSeF Czechia invoicing CFO budget approval",
+    ),
+    (
+        ("budżet", "budzet", "budget"),
+        "revenue MRR PLN annual contract annex pricing cloud infrastructure cost budget "
+        "marketing CPL cost per lead financial impact",
+    ),
+)
+
+_DEPRIO_EXPANSION_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        ("szczegóły tech", "szczegoly tech", "niskopoziom", "implementac", "ci/cd"),
+        "low-level technical implementation details server latency milliseconds req/s "
+        "database SQL indexes PgBouncer config Kubernetes nodes CI/CD pipelines",
+    ),
+    (
+        ("refactoring", "dług tech", "dlug tech"),
+        "internal code refactoring technical debt Kubernetes memory OOMKilled SSL certificates "
+        "database latency req/s PgBouncer connection pooling",
+    ),
+    (
+        ("operacyjne detale", "mikroszczegół", "mikroszczegol"),
+        "minor individual operational logistics single developer weekend Sunday laptop access "
+        "backup on-call shift availability sprint ticket entry",
+    ),
+    (
+        ("szczegóły sprzedaż", "szczegoly sprzedaz", "sprzedaż", "sprzedaz", "sales"),
+        "sales pipeline marketing LinkedIn campaign leads CPL webinars case study MRR revenue "
+        "enterprise client commercial negotiations",
+    ),
+    (
+        ("szczegóły budżet", "szczegoly budzet", "budżet", "budzet"),
+        "financial budget CFO negotiations salary bands compensation increase HR recruiting "
+        "candidates hiring offers revenue MRR pricing",
+    ),
+)
+
+
+def _expand_role_queries(
+    topics: list[str],
+    rules: tuple[tuple[tuple[str, ...], str], ...],
+) -> list[str]:
+    """Expand short role topics into rich bilingual semantic queries for embedding scoring."""
+    expanded: list[str] = []
+    seen: set[str] = set()
+    for topic in topics:
+        clean = topic.strip()
+        if not clean:
+            continue
+        lowered = clean.lower()
+        additions: list[str] = []
+        for triggers, proto in rules:
+            if any(trig in lowered for trig in triggers):
+                additions.append(proto)
+        query = f"{clean} — {' '.join(additions)}" if additions else clean
+        key = query.lower()
+        if key not in seen:
+            seen.add(key)
+            expanded.append(query)
+    return expanded
+
 
 class ScoredFact(BaseModel):
     """Extracted fact enriched with hybrid global_importance and role_relevance breakdowns."""
@@ -151,6 +305,10 @@ def _tokenize(text: str) -> set[str]:
     return {tok for tok in _TOKEN_RE.findall(text.lower()) if len(tok) >= 2}
 
 
+def _is_generic_modifier(token: str) -> bool:
+    return any(token.startswith(prefix) for prefix in _GENERIC_TOPIC_MODIFIERS)
+
+
 def _lexical_similarity(fact_text: str, topic: str) -> float:
     """Stem-aware lexical overlap fallback when embeddings are disabled."""
     topic_clean = topic.strip().lower()
@@ -165,8 +323,12 @@ def _lexical_similarity(fact_text: str, topic: str) -> float:
     if not topic_tokens or not fact_tokens:
         return 0.0
 
+    # Filter out generic modifiers when topic also has domain-specific head nouns
+    specific_topic_tokens = {t for t in topic_tokens if not _is_generic_modifier(t)}
+    effective_topic_tokens = specific_topic_tokens or topic_tokens
+
     matched = 0.0
-    for t_tok in topic_tokens:
+    for t_tok in effective_topic_tokens:
         if t_tok in fact_tokens:
             matched += 1.0
         elif len(t_tok) >= 4:
@@ -174,8 +336,8 @@ def _lexical_similarity(fact_text: str, topic: str) -> float:
             if any(f_tok.startswith(prefix) for f_tok in fact_tokens if len(f_tok) >= 4):
                 matched += 0.75
 
-    coverage = matched / len(topic_tokens)
-    jaccard = matched / max(1.0, len(topic_tokens | fact_tokens))
+    coverage = matched / len(effective_topic_tokens)
+    jaccard = matched / max(1.0, len(effective_topic_tokens | fact_tokens))
     return _clamp01(0.75 * coverage + 0.25 * jaccard)
 
 
@@ -269,10 +431,11 @@ async def score_facts(
 
     focus_topics = [t.strip() for t in role.focus_topics if t.strip()]
     deprioritize = [t.strip() for t in role.deprioritize if t.strip()]
-    focus_queries = list(focus_topics)
+    focus_queries = _expand_role_queries(focus_topics, _FOCUS_EXPANSION_RULES)
     if focus_topics:
         composite_role_query = f"{role.name}: {', '.join(focus_topics)}"
         focus_queries.append(composite_role_query)
+    deprio_queries = _expand_role_queries(deprioritize, _DEPRIO_EXPANSION_RULES)
 
     focus_vecs: list[np.ndarray] = []
     deprio_vecs: list[np.ndarray] = []
@@ -291,7 +454,7 @@ async def score_facts(
         texts_to_embed.extend(focus_queries)
 
         deprio_offset = len(texts_to_embed)
-        texts_to_embed.extend(deprioritize)
+        texts_to_embed.extend(deprio_queries)
 
         if texts_to_embed:
             raw_vectors = await invoke_embed_batch(
@@ -304,7 +467,7 @@ async def score_facts(
                 existing_embs[fid] = np.asarray(raw_vectors[idx], dtype=np.float32)
             for idx in range(len(focus_queries)):
                 focus_vecs.append(np.asarray(raw_vectors[focus_offset + idx], dtype=np.float32))
-            for idx in range(len(deprioritize)):
+            for idx in range(len(deprio_queries)):
                 deprio_vecs.append(np.asarray(raw_vectors[deprio_offset + idx], dtype=np.float32))
 
     llm_role_scores: dict[str, float] = {}

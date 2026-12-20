@@ -588,6 +588,310 @@ def test_quota_selection_role_budget_and_supplemental_fill() -> None:
     assert sel_map["supp-metric"].section_hint == "other_topics"
 
 
+def test_quota_selection_tier1_overflow_never_starves_role_quota_or_other_topics() -> None:
+    exec_role = RoleProfile(
+        id="preset-exec",
+        name="Zarząd / Executive",
+        is_preset=True,
+        focus_topics=[
+            "cele strategiczne",
+            "budżet i ROI",
+            "kluczowe ryzyka biznesowe",
+            "główne kamienie milowe",
+        ],
+        deprioritize=["szczegóły techniczne", "operacyjne detale zadań"],
+        always_include=["decision", "risk"],
+        detail_level="low",
+        max_bullets=10,
+    )
+
+    def _mk(
+        fid: str,
+        ftype: Any,
+        content: str,
+        g: float,
+        r: float,
+        *,
+        focus_sim: float = 0.45,
+        deprio_sim: float = 0.35,
+    ) -> ScoredFact:
+        return ScoredFact(
+            fact=ExtractedFact(
+                id=fid,
+                fact_type=ftype,
+                content=content,
+                utterance_codes=["U001"],
+                base_global_importance=g,
+            ),
+            global_importance=g,
+            role_relevance=r,
+            heuristic_global=g,
+            llm_global=g,
+            embedding_role=r,
+            max_focus_sim=focus_sim,
+            max_deprioritize_sim=deprio_sim,
+        )
+
+    # 12 Tier-1 global facts exceeding max_bullets=10 (simulating rich 30-min meeting overflow!)
+    scored: list[ScoredFact] = [
+        _mk(f"dec-{i}", "decision", f"Decyzja operacyjna #{i}.", 0.86, 0.38)
+        for i in range(1, 11)
+    ]
+    # Generic dev micro-ops risk that matches Executive deprioritize
+    scored.append(
+        _mk(
+            "risk-micro-ops",
+            "risk",
+            "Operacyjne detale zadań i dostępność laptopa dewelopera w niedzielę.",
+            0.78,
+            0.64,
+            focus_sim=0.40,
+            deprio_sim=0.62,
+        )
+    )
+    # Strategic decision that genuinely matches Executive
+    scored.append(
+        _mk(
+            "dec-strategic",
+            "decision",
+            "Zatwierdzono budżet i ROI dla migracji RDS $1100 miesięcznie.",
+            0.93,
+            0.84,
+            focus_sim=0.58,
+            deprio_sim=0.30,
+        )
+    )
+    # High-relevance non-Tier-1 metrics for Executive (must NOT be starved by 12 Tier-1 facts!)
+    scored.extend(
+        [
+            _mk(
+                "metric-mrr",
+                "metric",
+                "MRR wzrósł o 18% kwartalnie przy kontrakcie NovaMart 320 tys. PLN.",
+                0.76,
+                0.89,
+                focus_sim=0.60,
+                deprio_sim=0.28,
+            ),
+            _mk(
+                "metric-salary",
+                "metric",
+                "Widełki płacowe wzrosły o 10-12% w budżecie rekrutacyjnym Q4.",
+                0.71,
+                0.79,
+                focus_sim=0.55,
+                deprio_sim=0.31,
+            ),
+            _mk(
+                "metric-churn",
+                "metric",
+                "Churn klientów spadł do 2.1% w Q3.",
+                0.68,
+                0.74,
+                focus_sim=0.52,
+                deprio_sim=0.32,
+            ),
+            # Additional high-importance metrics/topics for Pozostałe tematy reserve
+            _mk(
+                "oth-ux",
+                "metric",
+                "42% użytkowników odpada na kroku 3 onboardingu.",
+                0.66,
+                0.41,
+                focus_sim=0.41,
+                deprio_sim=0.39,
+            ),
+            _mk(
+                "oth-csv",
+                "metric",
+                "Support odnotował 47 zgłoszeń dotyczących eksportu CSV.",
+                0.62,
+                0.35,
+                focus_sim=0.38,
+                deprio_sim=0.40,
+            ),
+            _mk(
+                "oth-k8s",
+                "discussion_point",
+                "Zespół omówił stabilność klastra produkcyjnego przy 850 req/s.",
+                0.60,
+                0.33,
+                focus_sim=0.37,
+                deprio_sim=0.42,
+            ),
+        ]
+    )
+
+    selected = select_facts_with_quotas(
+        scored,
+        exec_role,
+        global_threshold=0.72,
+        role_threshold=0.55,
+    )
+    sel_map = {s.fact.id: s for s in selected}
+    for_you = [s for s in selected if s.in_for_you]
+    other_topics = [
+        s
+        for s in selected
+        if s.fact.fact_type in ("metric", "discussion_point") and not s.in_for_you
+    ]
+
+    # Dedicated Role Quota pulled in Executive metrics despite 12 Tier-1 facts > max_bullets=10!
+    assert "metric-mrr" in sel_map
+    assert "metric-salary" in sel_map
+    assert sel_map["metric-mrr"].in_for_you is True
+    assert sel_map["metric-salary"].in_for_you is True
+    assert sel_map["dec-strategic"].inclusion_reason == "both"
+    assert sel_map["dec-strategic"].in_for_you is True
+
+    # Deprioritized micro-ops risk MUST NOT appear in Executive Tier 1 OR Dla Ciebie!
+    assert "risk-micro-ops" not in sel_map
+
+    # `for_you` is strictly sorted by role_relevance descending
+    fy_scores = [s.role_relevance for s in for_you]
+    assert fy_scores == sorted(fy_scores, reverse=True)
+
+    # `other_topics` reserve populated 3 high-importance non-for_you metrics/topics!
+    assert len(other_topics) >= 3
+    assert {"oth-ux", "oth-csv", "oth-k8s"}.issubset({s.fact.id for s in other_topics})
+
+
+def test_quota_selection_sales_surfaces_client_risks_when_risk_not_in_always_include() -> None:
+    sales_role = RoleProfile(
+        id="preset-sales",
+        name="Sprzedaż / Account Manager",
+        is_preset=True,
+        focus_topics=["wymagania klienta", "budżet", "ustalenia kontraktowe"],
+        deprioritize=["wewnętrzny refactoring", "dług techniczny"],
+        always_include=["decision", "action_item"],
+        detail_level="medium",
+        max_bullets=12,
+    )
+    scored = [
+        ScoredFact(
+            fact=ExtractedFact(
+                id="dec-1",
+                fact_type="decision",
+                content="Wypuśczenie BLIK One-Click na 25 października.",
+                utterance_codes=["U036"],
+                base_global_importance=0.92,
+            ),
+            global_importance=0.92,
+            role_relevance=0.72,
+            heuristic_global=0.85,
+            llm_global=0.95,
+            embedding_role=0.72,
+        ),
+        ScoredFact(
+            fact=ExtractedFact(
+                id="metric-mrr",
+                fact_type="metric",
+                content="MRR wzrósł o 18% i aneks NovaMart 320 tys. PLN.",
+                utterance_codes=["U004"],
+                base_global_importance=0.85,
+            ),
+            global_importance=0.85,
+            role_relevance=0.91,
+            heuristic_global=0.65,
+            llm_global=0.85,
+            embedding_role=0.91,
+        ),
+        ScoredFact(
+            fact=ExtractedFact(
+                id="risk-czech",
+                fact_type="risk",
+                content="Brak potwierdzenia formatu faktur dla Czech dla klienta NovaMart.",
+                utterance_codes=["U023"],
+                base_global_importance=0.86,
+            ),
+            global_importance=0.82,
+            role_relevance=0.52,
+            heuristic_global=0.78,
+            llm_global=0.86,
+            embedding_role=0.52,
+            max_focus_sim=0.50,
+            max_deprioritize_sim=0.32,
+        ),
+        ScoredFact(
+            fact=ExtractedFact(
+                id="risk-tech",
+                fact_type="risk",
+                content="Wewnętrzny refactoring i dług techniczny bazy danych.",
+                utterance_codes=["U009"],
+                base_global_importance=0.80,
+            ),
+            global_importance=0.79,
+            role_relevance=0.22,
+            heuristic_global=0.78,
+            llm_global=0.80,
+            embedding_role=0.22,
+            max_focus_sim=0.34,
+            max_deprioritize_sim=0.65,
+        ),
+    ]
+
+    selected = select_facts_with_quotas(scored, sales_role, role_threshold=0.55)
+    sel_ids = {s.fact.id for s in selected}
+    assert "risk-czech" in sel_ids
+    assert "risk-tech" not in sel_ids
+
+
+def test_quota_selection_role_fallback_threshold_when_none_exceed_role_threshold() -> None:
+    role = _pm_role().model_copy(update={"max_bullets": 10})
+    scored = [
+        ScoredFact(
+            fact=ExtractedFact(
+                id="d1",
+                fact_type="decision",
+                content="Decyzja o harmonogramie wydania.",
+                utterance_codes=["U001"],
+                base_global_importance=0.90,
+            ),
+            global_importance=0.90,
+            role_relevance=0.45,
+            heuristic_global=0.85,
+            llm_global=0.95,
+            embedding_role=0.45,
+        ),
+        ScoredFact(
+            fact=ExtractedFact(
+                id="m-fallback",
+                fact_type="metric",
+                content="42% użytkowników porzuca formularz onboardingu.",
+                utterance_codes=["U002"],
+                base_global_importance=0.65,
+            ),
+            global_importance=0.65,
+            role_relevance=0.48,  # Below 0.55, above 0.42 fallback!
+            heuristic_global=0.65,
+            llm_global=0.65,
+            embedding_role=0.48,
+            max_focus_sim=0.46,
+            max_deprioritize_sim=0.30,
+        ),
+        ScoredFact(
+            fact=ExtractedFact(
+                id="m-too-low",
+                fact_type="discussion_point",
+                content="Drobna uwaga organizacyjna.",
+                utterance_codes=["U003"],
+                base_global_importance=0.40,
+            ),
+            global_importance=0.40,
+            role_relevance=0.25,  # Below 0.42 -> excluded from for_you
+            heuristic_global=0.40,
+            llm_global=0.40,
+            embedding_role=0.25,
+        ),
+    ]
+
+    selected = select_facts_with_quotas(scored, role, role_threshold=0.55)
+    sel_map = {s.fact.id: s for s in selected}
+    assert sel_map["m-fallback"].inclusion_reason == "role_quota"
+    assert sel_map["m-fallback"].in_for_you is True
+    assert sel_map["m-too-low"].in_for_you is False
+
+
 # ---------------------------------------------------------------------------
 # Stage 7: Synthesizer tests
 # ---------------------------------------------------------------------------
@@ -784,7 +1088,7 @@ async def test_fast_synthesis_materializes_sections_and_auto_translates_cross_la
     assert llm_fast.chat_json_calls == 1
     assert llm_fast.chat_text_calls == 0
     assert llm_fast.call_log[0]["schema"] == "_FastExecutiveSummary"
-    assert llm_fast.call_log[0]["num_predict"] == 260
+    assert llm_fast.call_log[0]["num_predict"] == 380
     assert llm_fast.call_log[0]["num_gpu"] == 99
     assert doc_fast.output_language == "pl"
     assert "Arch Sync" in doc_fast.executive_summary
@@ -798,10 +1102,27 @@ async def test_fast_synthesis_materializes_sections_and_auto_translates_cross_la
     assert "FinPay" in doc_fast.action_items[0].task
     assert len(doc_fast.other_topics) == 1
 
-    # Helper check for deterministic task cleanup
+    # Helper checks for deterministic task cleanup
     assert _derive_action_task(
         "Marek: Przygotuje specyfikację API do piątku.", "Marek", "do piątku"
     ) == "Przygotuje specyfikację API"
+    assert _derive_action_task(
+        "Marek, doda poprawkę wycieku pamięci do sprintu.", "Marek (Tech Lead)", None
+    ) == "Doda poprawkę wycieku pamięci do sprintu."
+    assert _derive_action_task(
+        "Biorę na siebie przygotowanie raportu KPI do środy.", "Anna", "do środy"
+    ) == "Przygotowanie raportu KPI"
+    assert _derive_action_task(
+        "Anna: Biorę na siebie weryfikację umowy z klientem.", "Anna", None
+    ) == "Weryfikację umowy z klientem."
+    assert _derive_action_task(
+        "Anna odpowiada za potwierdzenie budżetu na replikę.", "Anna", None
+    ) == "Potwierdzenie budżetu na replikę."
+    assert _derive_action_task(
+        "Piotr do wtorku zamyka kwestię dyżuru on-call na koniec października.",
+        "Piotr",
+        "do wtorku",
+    ) == "Zamyka kwestię dyżuru on-call na koniec października."
 
     # 2) Leaked English CoT or prompt-echo in _FastExecutiveSummary falls back cleanly
     llm_cot = MockLLMClient()
@@ -1715,7 +2036,7 @@ async def test_orchestrator_skips_chunk_embeddings_when_deep_scan_disabled(tmp_p
     assert len(chat_entries) >= 2
     assert all(e["num_gpu"] == 99 for e in chat_entries)
     assert any(
-        e["schema"] == "_FastExecutiveSummary" and e["num_predict"] == 260
+        e["schema"] == "_FastExecutiveSummary" and e["num_predict"] == 380
         for e in chat_entries
     )
 

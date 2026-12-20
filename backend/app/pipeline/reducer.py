@@ -19,6 +19,136 @@ from backend.app.models.schemas import ExtractedFact, FactType
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{2,}")
 _NUMERIC_TOKEN_RE = re.compile(r"(?<!\w)q[1-4](?!\w)|\d+(?:[.,:/-]\d+)*%?", flags=re.IGNORECASE)
+_OWNER_PARENS_RE = re.compile(r"\s*\([^)]*\)")
+_SAME_OWNER_ACTION_COSINE_THRESHOLD = 0.66
+_SAME_OWNER_ACTION_STRONG_COSINE = 0.78
+_SAME_OWNER_ACTION_STUB_COSINE = 0.55
+_SAME_OWNER_ACTION_JACCARD_THRESHOLD = 0.35
+_ACTION_STUB_MAX_CHARS = 45
+_STUB_MAX_UTTERANCE_DIST = 3
+_UCODE_NUM_RE = re.compile(r"(\d+)")
+
+_TEAM_PREFIXES = frozenset({"zespół", "zespol", "team", "dział", "dzial"})
+
+_POLISH_NAME_SUFFIXES: tuple[str, ...] = (
+    "owi",
+    "iem",
+    "em",
+    "ia",
+    "ię",
+    "ią",
+    "ii",
+    "ie",
+    "ą",
+    "ę",
+    "a",
+    "y",
+    "i",
+    "u",
+    "e",
+)
+
+_ACTION_GENERIC_STOPWORDS = frozenset(
+    {
+        "do",
+        "na",
+        "w",
+        "z",
+        "ze",
+        "dla",
+        "od",
+        "po",
+        "przed",
+        "przy",
+        "oraz",
+        "się",
+        "sie",
+        "to",
+        "tego",
+        "ten",
+        "ta",
+        "te",
+        "jest",
+        "będzie",
+        "bedzie",
+        "ma",
+        "musi",
+        "trzeba",
+        "należy",
+        "nalezy",
+        "the",
+        "and",
+        "for",
+        "with",
+        "will",
+        "of",
+        "in",
+        "on",
+        "by",
+        "from",
+        "przygotuje",
+        "przygotować",
+        "przygotowac",
+        "wyśle",
+        "wysle",
+        "wysłać",
+        "wyslac",
+        "sprawdzi",
+        "sprawdzić",
+        "sprawdzic",
+        "zrobi",
+        "zrobić",
+        "zrobic",
+        "ogarnie",
+        "ogarnąć",
+        "ogarnac",
+        "ustali",
+        "ustalić",
+        "ustalic",
+        "doda",
+        "dodać",
+        "dodac",
+        "wpisze",
+        "wpiszesz",
+        "wpisać",
+        "wpisac",
+        "zadanie",
+        "akcja",
+        "task",
+        "action",
+    }
+)
+
+_WEEKDAY_CANONICAL: tuple[tuple[str, str], ...] = (
+    ("poniedzia", "mon"),
+    ("monday", "mon"),
+    ("wtork", "tue"),
+    ("wtorek", "tue"),
+    ("tuesday", "tue"),
+    ("środ", "wed"),
+    ("srod", "wed"),
+    ("wednesday", "wed"),
+    ("czwart", "thu"),
+    ("thursday", "thu"),
+    ("piąt", "fri"),
+    ("piat", "fri"),
+    ("friday", "fri"),
+    ("sobot", "sat"),
+    ("saturday", "sat"),
+    ("niedziel", "sun"),
+    ("sunday", "sun"),
+    ("jutr", "tomorrow"),
+    ("tomorrow", "tomorrow"),
+    ("dzis", "today"),
+    ("dziś", "today"),
+    ("today", "today"),
+)
+
+_DEADLINE_MONTH_RE = re.compile(
+    r"(?:stycz|lut|marc|kwiet|maj|czerw|lipc|sierp|wrze|paździ|pazdzi|listop|grud|"
+    r"jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|q[1-4])",
+    flags=re.IGNORECASE,
+)
 
 # Fact types that may safely merge only when semantically near-identical.
 _COMPATIBLE_TYPE_PAIRS: frozenset[frozenset[FactType]] = frozenset(
@@ -86,6 +216,210 @@ def has_numeric_conflict(fact_a: ExtractedFact, fact_b: ExtractedFact) -> bool:
     return bool(nums_a - nums_b) and bool(nums_b - nums_a)
 
 
+def _normalize_owner_key(owner: str | None) -> str:
+    """Normalize an action owner into a comparable first-name stem or team key."""
+    if not owner:
+        return ""
+    cleaned = _OWNER_PARENS_RE.sub("", owner).strip().lower()
+    tokens = _TOKEN_RE.findall(cleaned)
+    if not tokens:
+        return ""
+    if tokens[0] in _TEAM_PREFIXES:
+        return " ".join(tokens)
+    first = tokens[0]
+    # Handle Polish fleeting 'e' in masculine names (e.g. Marek -> mark, Tomek -> tomk)
+    if len(first) >= 5 and first.endswith("ek"):
+        return first[:-2] + "k"
+    for suffix in _POLISH_NAME_SUFFIXES:
+        if first.endswith(suffix) and len(first) - len(suffix) >= 3:
+            return first[: -len(suffix)]
+    return first
+
+
+def _owners_match(owner_a: str | None, owner_b: str | None) -> bool:
+    key_a = _normalize_owner_key(owner_a)
+    key_b = _normalize_owner_key(owner_b)
+    if not key_a or not key_b:
+        return False
+    return key_a == key_b
+
+
+def _extract_weekday_keys(text: str | None) -> set[str]:
+    if not text:
+        return set()
+    lowered = text.lower()
+    return {canon for prefix, canon in _WEEKDAY_CANONICAL if prefix in lowered}
+
+
+def _has_deadline_conflict(fact_a: ExtractedFact, fact_b: ExtractedFact) -> bool:
+    """Return True if two action items specify conflicting weekdays/dates."""
+    days_a = _extract_weekday_keys(fact_a.deadline)
+    days_b = _extract_weekday_keys(fact_b.deadline)
+    if days_a and days_b and not (days_a & days_b):
+        return True
+    return False
+
+
+def _deadlines_match(deadline_a: str | None, deadline_b: str | None) -> bool:
+    if not deadline_a or not deadline_b:
+        return False
+    norm_a = " ".join(deadline_a.lower().split())
+    norm_b = " ".join(deadline_b.lower().split())
+    if norm_a == norm_b or norm_a in norm_b or norm_b in norm_a:
+        return True
+    days_a = _extract_weekday_keys(norm_a)
+    days_b = _extract_weekday_keys(norm_b)
+    if days_a and days_b and bool(days_a & days_b):
+        return True
+    nums_a = _extract_numeric_tokens(norm_a)
+    nums_b = _extract_numeric_tokens(norm_b)
+    if nums_a and nums_b and bool(nums_a & nums_b):
+        return True
+    return False
+
+
+def _domain_tokens(fact: ExtractedFact) -> set[str]:
+    """Extract non-stopword content/tag tokens excluding the owner's own name."""
+    owner_key = _normalize_owner_key(fact.owner)
+    owner_tokens = (
+        set(_TOKEN_RE.findall(_OWNER_PARENS_RE.sub("", fact.owner).lower()))
+        if fact.owner
+        else set()
+    )
+    raw_tokens = _tokenize(f"{fact.content} {' '.join(fact.topic_tags)}")
+    out: set[str] = set()
+    for tok in raw_tokens:
+        if len(tok) < 3 or tok in _ACTION_GENERIC_STOPWORDS or tok in owner_tokens:
+            continue
+        if owner_key and _normalize_owner_key(tok) == owner_key:
+            continue
+        out.add(tok)
+    return out
+
+
+def _domain_stems(fact: ExtractedFact) -> set[str]:
+    """Extract 4-char stems of non-stopword content/tag tokens excluding owner name."""
+    return {tok[:4] if len(tok) >= 4 else tok for tok in _domain_tokens(fact)}
+
+
+def _shared_domain_concept_count(fact_a: ExtractedFact, fact_b: ExtractedFact) -> int:
+    """Count distinct overlapping domain concepts (4-char stems + Polish prefix roots)."""
+    toks_a = _domain_tokens(fact_a)
+    toks_b = _domain_tokens(fact_b)
+    if not toks_a or not toks_b:
+        return 0
+    matched: set[str] = set()
+    stems_b = {tok[:4] if len(tok) >= 4 else tok for tok in toks_b}
+    for tok_a in toks_a:
+        stem_a = tok_a[:4] if len(tok_a) >= 4 else tok_a
+        if stem_a in stems_b:
+            matched.add(stem_a)
+            continue
+        # Catch Polish verb/noun aspect pairs like 'skonsultuje' <-> 'konsultację'
+        if len(tok_a) >= 6:
+            for tok_b in toks_b:
+                if len(tok_b) >= 6 and (tok_a[:5] in tok_b or tok_b[:5] in tok_a):
+                    matched.add(min(tok_a[:5], tok_b[:5]))
+                    break
+    return len(matched)
+
+
+def _has_domain_topic_overlap(fact_a: ExtractedFact, fact_b: ExtractedFact) -> bool:
+    return _shared_domain_concept_count(fact_a, fact_b) >= 1
+
+
+def _min_utterance_distance(codes_a: list[str], codes_b: list[str]) -> int | None:
+    nums_a = [int(m.group(1)) for c in codes_a if (m := _UCODE_NUM_RE.search(c))]
+    nums_b = [int(m.group(1)) for c in codes_b if (m := _UCODE_NUM_RE.search(c))]
+    if not nums_a or not nums_b:
+        return None
+    return min(abs(a - b) for a in nums_a for b in nums_b)
+
+
+def _should_merge_same_owner_actions(
+    fact_a: ExtractedFact,
+    fact_b: ExtractedFact,
+    sim: float,
+    *,
+    enable_embeddings: bool,
+) -> bool:
+    """Relaxed dedup rule for same-owner action items (mid-call agreement + recap)."""
+    if fact_a.fact_type != "action_item" or fact_b.fact_type != "action_item":
+        return False
+    if not _owners_match(fact_a.owner, fact_b.owner):
+        return False
+    if has_numeric_conflict(fact_a, fact_b):
+        return False
+
+    shared_concepts = _shared_domain_concept_count(fact_a, fact_b)
+    has_topic = shared_concepts >= 1
+    # Strong topical match (>=2 shared domain concepts) overrides soft weekday recap shifts
+    # (e.g. mid-call "do piątku" vs end-of-call recap "dziś" / "do wtorku").
+    if _has_deadline_conflict(fact_a, fact_b) and shared_concepts < 2:
+        return False
+
+    if shared_concepts >= 2:
+        return True
+
+    jaccard = lexical_jaccard(fact_a.content, fact_b.content)
+    if jaccard >= _SAME_OWNER_ACTION_JACCARD_THRESHOLD:
+        return True
+
+    if enable_embeddings and sim >= _SAME_OWNER_ACTION_COSINE_THRESHOLD:
+        if has_topic or sim >= _SAME_OWNER_ACTION_STRONG_COSINE:
+            return True
+
+    len_a = len(fact_a.content.strip())
+    len_b = len(fact_b.content.strip())
+    short_len = min(len_a, len_b)
+    long_len = max(len_a, len_b)
+    if short_len < _ACTION_STUB_MAX_CHARS and long_len >= short_len + 10:
+        utt_dist = _min_utterance_distance(fact_a.utterance_codes, fact_b.utterance_codes)
+        if (
+            _deadlines_match(fact_a.deadline, fact_b.deadline)
+            or has_topic
+            or (utt_dist is not None and utt_dist <= _STUB_MAX_UTTERANCE_DIST)
+            or (enable_embeddings and sim >= _SAME_OWNER_ACTION_STUB_COSINE)
+        ):
+            return True
+
+    return False
+
+
+def _pick_most_specific_deadline(cluster: list[ExtractedFact]) -> str | None:
+    """Choose the most specific non-null deadline in a merged cluster."""
+    candidates = [f.deadline.strip() for f in cluster if f.deadline and f.deadline.strip()]
+    if not candidates:
+        return None
+    return max(
+        candidates,
+        key=lambda d: (
+            int(bool(re.search(r"\d", d))),
+            int(bool(_DEADLINE_MONTH_RE.search(d))),
+            len(d),
+        ),
+    )
+
+
+def _pick_best_content(cluster: list[ExtractedFact]) -> str:
+    """Prefer longer, declarative (non-question) descriptions when merging duplicates."""
+    return max(
+        cluster,
+        key=lambda f: (
+            int(not f.content.strip().endswith("?")),
+            len(f.content.strip()),
+            f.base_global_importance,
+        ),
+    ).content.strip()
+
+
+def _pick_best_owner(cluster: list[ExtractedFact], fallback: str | None) -> str | None:
+    owners = [f.owner.strip() for f in cluster if f.owner and f.owner.strip()]
+    if not owners:
+        return fallback
+    return max(owners, key=len)
+
+
 def _are_types_compatible(
     type_a: FactType,
     type_b: FactType,
@@ -150,9 +484,9 @@ def _pick_representative_fact(cluster: list[ExtractedFact]) -> ExtractedFact:
 
 def _deterministic_merge(cluster: list[ExtractedFact]) -> ExtractedFact:
     rep = _pick_representative_fact(cluster)
-    longest_content = max(cluster, key=lambda f: len(f.content)).content
-    owner = rep.owner or next((f.owner for f in cluster if f.owner), None)
-    deadline = rep.deadline or next((f.deadline for f in cluster if f.deadline), None)
+    best_content = _pick_best_content(cluster)
+    owner = _pick_best_owner(cluster, rep.owner)
+    deadline = _pick_most_specific_deadline(cluster)
     quote = rep.quote or next((f.quote for f in cluster if f.quote), "")
     scope = "base" if any(f.scope == "base" for f in cluster) else rep.scope
     role_hash = None if scope == "base" else rep.role_hash
@@ -162,7 +496,7 @@ def _deterministic_merge(cluster: list[ExtractedFact]) -> ExtractedFact:
         scope=scope,
         role_hash=role_hash,
         fact_type=rep.fact_type,
-        content=longest_content,
+        content=best_content,
         owner=owner,
         deadline=deadline,
         topic_tags=_union_topic_tags(cluster),
@@ -296,6 +630,13 @@ async def reduce_and_deduplicate_facts(
             for b in members[rb]:
                 if has_numeric_conflict(facts[a], facts[b]):
                     return False
+                if (
+                    facts[a].fact_type == "action_item"
+                    and facts[b].fact_type == "action_item"
+                    and _has_deadline_conflict(facts[a], facts[b])
+                    and _shared_domain_concept_count(facts[a], facts[b]) < 2
+                ):
+                    return False
         return True
 
     def union(a: int, b: int) -> bool:
@@ -316,7 +657,7 @@ async def reduce_and_deduplicate_facts(
     for i in range(n):
         for j in range(i + 1, n):
             sim = float(sim_matrix[i, j])
-            if (
+            standard_match = (
                 sim >= sim_threshold
                 and _are_types_compatible(
                     facts[i].fact_type,
@@ -325,8 +666,14 @@ async def reduce_and_deduplicate_facts(
                     auto_merge_threshold,
                 )
                 and not has_numeric_conflict(facts[i], facts[j])
-                and union(i, j)
-            ):
+            )
+            same_owner_action_match = not standard_match and _should_merge_same_owner_actions(
+                facts[i],
+                facts[j],
+                sim,
+                enable_embeddings=enable_embeddings,
+            )
+            if (standard_match or same_owner_action_match) and union(i, j):
                 linked_sims[(i, j)] = sim
 
     clusters_by_root: dict[int, list[int]] = {}
