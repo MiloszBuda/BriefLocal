@@ -1,0 +1,225 @@
+{
+  "meeting_id": "08_pl_q1_novatech_planning",
+  "title": "Planowanie Q1 — moduł subskrypcyjny, kontrakt NovaTech i ryzyka dostawy",
+  "language": "pl",
+  "transcript_file": "transcript.txt",
+  "glossary_terms": [
+    {
+      "term": "SSO",
+      "expansion": "Single Sign-On — jednokrotne logowanie wymagane przez NovaTech przez SAML 2.0"
+    },
+    {
+      "term": "SAML 2.0",
+      "expansion": "Security Assertion Markup Language 2.0 — standard federacyjnego uwierzytelniania SSO (estymacja 2 tygodnie dla 1 dewelopera)"
+    },
+    {
+      "term": "EBC",
+      "expansion": "Europejski Bank Centralny — źródło kursów walut do automatycznego przewalutowania płatności wielowalutowych"
+    },
+    {
+      "term": "SLA",
+      "expansion": "Service Level Agreement — umowny poziom dostępności usługi (wymaganie NovaTech 99.98%, limit zarządu 99.9%)"
+    },
+    {
+      "term": "ROI",
+      "expansion": "Return on Investment — zwrot z inwestycji biznesowej (70 tys. PLN na kontraktora B2B wobec kontraktu 420 tys. PLN/rok)"
+    },
+    {
+      "term": "SMB",
+      "expansion": "Small and Medium Business — segment małych firm z 30% spadkiem konwersji na 3. kroku onboardingu"
+    },
+    {
+      "term": "CI/CD",
+      "expansion": "Continuous Integration / Continuous Delivery — pipeline w GitLabie do automatycznych testów migracji na każdym merge requeście"
+    },
+    {
+      "term": "RabbitMQ",
+      "expansion": "Broker kolejek komunikatów wymagający klucza idempotencji do usunięcia przyczyny błędu BUG-402"
+    },
+    {
+      "term": "BUG-402",
+      "expansion": "Krytyczny błąd podwójnego księgowania wpłat z powodu zduplikowanych webhooków bramki płatniczej"
+    },
+    {
+      "term": "Batman",
+      "expansion": "Cotygodniowa rotacja jednej osoby w zespole backendu dedykowanej wyłącznie bugom produkcyjnym i wsparciu"
+    }
+  ],
+  "gold_decisions": [
+    {
+      "id": "D1",
+      "text": "Przesunięcie budżetu i zatrudnienie seniora-kontraktora B2B (Python i PostgreSQL) z zaprzyjaźnionego software house'u na dwa miesiące za 70 tys. PLN (30–35 tys. PLN/mies.) od poniedziałku w celu rekompensaty odejścia Michała i dowiezienia NovaTech.",
+      "keywords": ["kontraktora", "B2B", "70 tysięcy", "software house", "poniedziałku"],
+      "speaker": "Ola"
+    },
+    {
+      "id": "D2",
+      "text": "Zaproponowanie NovaTech etapowania wdrożenia zamiast twardej gwarancji pełnej wielowalutowości na 15 lutego: pilotaż 15 lutego z SAML 2.0 i płatnościami w EUR oraz USD (kurs EBC), a pełna automatyzacja raportów księgowych i pozostałe waluty do 15 marca przed pełnym rolloutem.",
+      "keywords": ["etapowanie", "15 lutego", "SAML 2.0", "EUR", "USD", "15 marca"],
+      "speaker": "Ola"
+    },
+    {
+      "id": "D3",
+      "text": "Odrzucenie SLA 99.98% i ustalenie maksymalnego progu akceptowanego przez zarząd na SLA 99.9% (z wyłączeniem planowanych okien serwisowych) oraz limitu kar umownych do 5% miesięcznej faktury (z eskalacją do CEO w razie braku zgody i pakietem bezpłatnych godzin wdrożeniowych supportu jako kartą przetargową).",
+      "keywords": ["99.9%", "okien serwisowych", "5%", "CEO", "SLA"],
+      "speaker": "Julia"
+    },
+    {
+      "id": "D4",
+      "text": "Zamrożenie prac nad nowym panelem analitycznym na Q1 i przydzielenie zespołu frontendowego do poprawek w onboardingu SMB (uproszczenie formularza z czterech kroków do dwóch bez zmian w API, aby obniżyć 30-procentowy spadek konwersji).",
+      "keywords": ["panelem analitycznym", "frontendowy", "onboardingu", "SMB", "30"],
+      "speaker": "Ola"
+    },
+    {
+      "id": "D5",
+      "text": "Wprowadzenie od przyszłego sprintu/poniedziałku procesowej zasady rotacji \"Batman\" — jedna osoba z zespołu co tydzień zajmuje się wyłącznie bugami z produkcji i wsparciem, chroniąc velocity reszty zespołu przed przerywnikami.",
+      "keywords": ["Batman", "bugami", "velocity", "sprintu"],
+      "speaker": "Ola"
+    },
+    {
+      "id": "D6",
+      "text": "Przesunięcie migracji silnika bazy danych PostgreSQL z wersji 14 na 16 na Q2, aby nie łączyć upgrade'u silnika bazy ze zmianą schematu tabel pod wielowalutowość.",
+      "keywords": ["PostgreSQL", "14", "16", "Q2", "schemat"],
+      "speaker": "Bartek"
+    }
+  ],
+  "gold_action_items": [
+    {
+      "id": "A1",
+      "owner": "Weronika",
+      "task": "Umówić sync z liderem zespołu Data Science w sprawie terminu dostarczenia specyfikacji nowego modelu podatku VAT dla transakcji zagranicznych.",
+      "deadline": "jutro rano",
+      "keywords": ["Data Science", "VAT", "sync", "jutro rano"]
+    },
+    {
+      "id": "A2",
+      "owner": "Kamil",
+      "task": "Skontaktować się z NovaTech w sprawie propozycji SLA 99.9%, bezpłatnych godzin wdrożeniowych supportu i etapowanego harmonogramu (15 lutego / 15 marca) oraz przekazać ich reakcję na Slacku.",
+      "deadline": "dzisiaj po południu",
+      "keywords": ["NovaTech", "Slacku", "SLA", "harmonogramu", "dzisiaj po południu"]
+    },
+    {
+      "id": "A3",
+      "owner": "Weronika",
+      "task": "Oficjalnie zamrozić prace nad nowym panelem analitycznym na Q1 i zakomunikować tę decyzję dwóm klientom, którzy o niego pytali.",
+      "deadline": "jutro rano",
+      "keywords": ["panelem analitycznym", "Q1", "dwóm klientom", "jutro rano"]
+    },
+    {
+      "id": "A4",
+      "owner": "Dawid",
+      "task": "Naprawić krytyczny błąd BUG-402 przez dodanie klucza idempotencji w kolejce RabbitMQ oraz odświeżyć zanonimizowane dane testowe na środowisku stagingowym.",
+      "deadline": "do końca tygodnia",
+      "keywords": ["BUG-402", "idempotencji", "RabbitMQ", "stagingowego", "końca tygodnia"]
+    },
+    {
+      "id": "A5",
+      "owner": "Bartek",
+      "task": "Przygotować listę zadań dla kontraktora na wdrożenie SAML 2.0 i wystartować z rotacją \"Batman\" do obsługi bugów.",
+      "deadline": "od poniedziałku",
+      "keywords": ["kontraktora", "SAML 2.0", "Batman", "poniedziałku"]
+    },
+    {
+      "id": "A6",
+      "owner": "Ola",
+      "task": "Załatwić formalności z software house'em i umowę B2B na kontraktora oraz pomóc Julii w przygotowaniu finalnego slajdu o ryzykach dla zarządu.",
+      "deadline": "do piątku",
+      "keywords": ["software house", "umowę B2B", "slajdem", "piątku"]
+    }
+  ],
+  "gold_risks": [
+    {
+      "id": "R1",
+      "text": "Odejście Michała z końcem stycznia (spadek zespołu backendu z 4 do 3 osób przez luty i marzec przy spadku velocity w Q4 z 60 do 42 story pointów na sprint) zagraża terminowemu dowiezieniu wielowalutowości, SAML 2.0 i naprawie bugów.",
+      "keywords": ["Michał", "stycznia", "velocity", "42 story pointów", "wielowalutowości"]
+    },
+    {
+      "id": "R2",
+      "text": "Zależność od zespołu Data Science — niedostarczenie specyfikacji nowego modelu podatku VAT dla transakcji zagranicznych do przyszłego piątku zablokuje start prac Bartka i Dawida nad fakturami wielowalutowymi.",
+      "keywords": ["Data Science", "VAT", "specyfikacji", "przyszłego piątku"]
+    },
+    {
+      "id": "R3",
+      "text": "Krytyczny błąd BUG-402 (zduplikowane webhooki bramki płatniczej przez brak klucza idempotencji w RabbitMQ; 14 błędnych transakcji w zeszłym tygodniu) grozi rozjechaniem sald przy większym ruchu z NovaTech.",
+      "keywords": ["BUG-402", "webhooki", "idempotencji", "RabbitMQ", "14 błędnych transakcji"]
+    },
+    {
+      "id": "R4",
+      "text": "Ryzyko utraty kontraktu z NovaTech (420 tys. PLN/rok + 150 tys. PLN upsellu w Q3) na rzecz konkurencji PayFlow (cena niższa o 8%, wielowalutowość w standardzie) w razie braku zgody klienta na obniżenie SLA z 99.98% do 99.9% lub etapowanie wdrożenia.",
+      "keywords": ["PayFlow", "8%", "99.98%", "99.9%", "420 tysięcy"]
+    },
+    {
+      "id": "R5",
+      "text": "Zabałaganione dane testowe na środowisku stagingowym oraz brak automatycznych testów migracji w pipeline CI/CD w GitLabie blokują QA przed rozpoczęciem testów wielowalutowości.",
+      "keywords": ["stagingowe", "danych testowych", "CI/CD", "GitLabie", "QA"]
+    },
+    {
+      "id": "R6",
+      "text": "Utrata 30% nowych użytkowników SMB na trzecim kroku rejestracji grozi przepaleniem budżetu marketingowego (180 tys. PLN w Q4 przy wzroście kosztu pozyskania klienta o 18%).",
+      "keywords": ["30%", "onboarding", "180 tysięcy", "18%"]
+    }
+  ],
+  "role_gold": {
+    "preset-em": {
+      "must_surface": [
+        "Odejście Michała z końcem stycznia (złożone wypowiedzenie, brak uruchomionej rekrutacji) zmniejsza zespół backendu z 4 do 3 osób na luty i marzec; wsparcie seniora B2B (Python/PostgreSQL) z software house'u od poniedziałku na 2 miesiące",
+        "Spadek velocity backendu w Q4 z 60 do 42 story pointów na sprint przez przerywniki produkcyjne i brak triażowania bugów; wprowadzenie od przyszłego sprintu/poniedziałku rotacji \"Batman\" (1 osoba tygodniowo na bugi i wsparcie)",
+        "Zależność od zespołu Data Science: specyfikacja modelu podatku VAT dla transakcji zagranicznych potrzebna do przyszłego piątku (sync Weroniki jutro rano), inaczej blokada faktur wielowalutowych",
+        "Bloker dla QA: odświeżenie zanonimizowanych danych testowych na stagingu i dodanie testów migracji w GitLab CI/CD (Dawid do końca tygodnia), plus 4 dni na naprawę BUG-402 w RabbitMQ"
+      ],
+      "low_priority": [
+        "Szczegóły cennika konkurencji PayFlow (8% niższa cena) i karta przetargowa w postaci bezpłatnych godzin wdrożeniowych supportu",
+        "Szczegóły makiet w Figmie dla formularza onboardingu SMB"
+      ]
+    },
+    "preset-pm": {
+      "must_surface": [
+        "Przesunięcie wielowalutowości z Q3 na Q1 pod NovaTech kosztem zamrożenia nowego panelu analitycznego na Q1 (pytało tylko 2 klientów; Weronika zakomunikuje jutro rano)",
+        "Priorytetyzacja poprawek onboardingu SMB realizowanych przez zespół frontendowy (uproszczenie formularza z 4 kroków do 2 bez zmian w API, makiety w Figmie gotowe) w odpowiedzi na 30% odpadania na 3. kroku rejestracji",
+        "Etapowany harmonogram wydań dla NovaTech: pilotaż 15 lutego z SAML 2.0 i płatnościami EUR/USD (kurs EBC), pełna automatyzacja raportów księgowych i pozostałe waluty do 15 marca przed pełnym rolloutem do końca marca",
+        "Wymagania funkcjonalne NovaTech: płatności wielowalutowe z automatycznym przewalutowaniem po kursie EBC oraz SSO przez SAML 2.0"
+      ],
+      "low_priority": [
+        "Typ kolumny amount jako INTEGER w tabelach invoices i subscriptions oraz brak klucza idempotencji w kolejce RabbitMQ",
+        "Konfiguracja pipeline'u CI/CD w GitLabie oraz formalności umowy B2B z software house'em"
+      ]
+    },
+    "preset-dev": {
+      "must_surface": [
+        "Zmiana schematu bazy (kolumna amount typu INTEGER w tabelach invoices i subscriptions zakłada na sztywno PLN), migracja bez downtime'u i nowy endpoint /v2/billing/charge zastępujący /v1/billing/charge",
+        "Krytyczny błąd BUG-402: podwójne webhooki bramki płatniczej powodują podwójne księgowanie wpłat (14 naprawionych transakcji); root cause to brak klucza idempotencji w kolejce RabbitMQ (estymacja 4 dni w tym sprincie)",
+        "Estymacje techniczne: SAML 2.0 ok. 2 tygodnie dla 1 dewelopera (gotowa biblioteka w serwisie autoryzacji), integracja API EBC 1 sprint, testy regresji starego API i poprawki w mikroserwisie fakturowania 3 tygodnie",
+        "Środowisko stagingowe i CI/CD: odświeżenie zanonimizowanego zrzutu bazy (bałagan po testach wydajnościowych) i dodanie testów migracji w GitLab CI/CD na każdym merge requeście",
+        "Przesunięcie migracji silnika PostgreSQL z wersji 14 na 16 na Q2 (nie łączyć ze zmianą schematu tabel pod wielowalutowość)"
+      ],
+      "low_priority": [
+        "Wartość kontraktu NovaTech (420 tys. PLN rocznie, upsell 150 tys. w Q3) i 8% niższa oferta cenowa konkurencji PayFlow",
+        "Wydatki marketingowe 180 tys. PLN w Q4 i przygotowanie slajdu dla zarządu w piątek"
+      ]
+    },
+    "preset-sales": {
+      "must_surface": [
+        "Wartość kontraktu NovaTech: 420 tys. PLN rocznie (cena cennikowa bez rabatu wdrożeniowego) z potencjałem upsellu o kolejne 150 tys. PLN w Q3",
+        "Twarde wymagania i terminy klienta: płatności wielowalutowe po kursie EBC oraz SSO przez SAML 2.0; pilotaż do 15 lutego i pełny rollout do końca marca",
+        "Konkurencja PayFlow złożyła ofertę tańszą o 8% z wielowalutowością w standardzie; przewagi naszej firmy to lepsze API i szybszy support",
+        "Ustalenia kontraktowe i negocjacje: odrzucenie SLA 99.98% i kar 2%/30 min na rzecz kontroferty SLA 99.9% (bez planowanych okien serwisowych) z limitem kar 5% miesięcznej faktury + karta przetargowa w postaci bezpłatnego pakietu godzin wdrożeniowych supportu; propozycja etapowania (EUR/USD 15 lutego, reszta 15 marca); follow-up Kamila dzisiaj po południu"
+      ],
+      "low_priority": [
+        "Szczegóły kolumny amount INTEGER, endpointu /v1/billing/charge, klucza idempotencji w RabbitMQ i pipeline'u CI/CD w GitLabie",
+        "Przesunięcie upgrade'u PostgreSQL 14 na 16 na Q2 oraz wewnętrzna rotacja \"Batman\""
+      ]
+    },
+    "preset-exec": {
+      "must_surface": [
+        "Cel strategiczny Q1: domknięcie kontraktu NovaTech wartego 420 tys. PLN rocznie (15% założonego rocznego wzrostu przychodu, +150 tys. PLN upsellu w Q3) oraz zatrzymanie 30% spadku konwersji w SMB (po 180 tys. PLN wydanych w Q4 na kampanie płatne i wzroście CAC o 18%)",
+        "Decyzja budżetowa i ROI: przesunięcie budżetu i przeznaczenie 70 tys. PLN (30–35 tys./mies. przez 2 miesiące) na seniora-kontraktora B2B z software house'u po odejściu Michała",
+        "Kluczowe ryzyka biznesowe: opóźnienie specyfikacji VAT z Data Science, brak zgody NovaTech na obniżenie SLA z 99.98% do 99.9% (eskalacja do CEO) oraz ryzyko przegrania przetargu z PayFlow (-8% ceny) przy etapowanym wdrożeniu",
+        "Główne kamienie milowe i decyzje wysokiego poziomu: pilotaż 15 lutego (SAML 2.0 + EUR/USD), pełna wielowalutowość 15 marca, pełny rollout koniec marca, limit SLA 99.9% i kar do 5% miesięcznej faktury, zamrożenie panelu analitycznego na Q1"
+      ],
+      "low_priority": [
+        "Typ kolumny amount jako INTEGER w tabelach invoices/subscriptions, endpoint /v1/billing/charge oraz klucz idempotencji w RabbitMQ",
+        "Czyszczenie danych testowych na stagingu, konfiguracja GitLab CI/CD i estymacje w story pointach"
+      ]
+    }
+  }
+}

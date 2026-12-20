@@ -1,4 +1,4 @@
-"""Validation tests for the 7 benchmark datasets and the AMI Meeting Corpus adapter."""
+"""Validation tests for the 8 benchmark datasets and the AMI Meeting Corpus adapter."""
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ EXPECTED_MEETING_IDS = [
     "05_ponglish_incident_postmortem",
     "06_pl_long_quarterly_sync",
     "07_en_executive_budget",
+    "08_pl_q1_novatech_planning",
 ]
 
 REQUIRED_GOLD_KEYS = {
@@ -104,7 +105,7 @@ def _assert_valid_gold_schema(gold: dict, *, require_non_empty_glossary: bool = 
         assert isinstance(risk["keywords"], list) and len(risk["keywords"]) >= 1
         assert all(isinstance(k, str) and k.strip() for k in risk["keywords"])
 
-    assert isinstance(gold["role_gold"], dict) and len(gold["role_gold"]) == 3
+    assert isinstance(gold["role_gold"], dict) and len(gold["role_gold"]) >= 3
     for role_id, role_spec in gold["role_gold"].items():
         assert role_id in CANONICAL_ROLE_IDS, f"Unknown role_id: {role_id}"
         assert set(role_spec.keys()) == {"must_surface", "low_priority"}
@@ -114,7 +115,7 @@ def _assert_valid_gold_schema(gold: dict, *, require_non_empty_glossary: bool = 
         assert all(isinstance(s, str) and s.strip() for s in role_spec["low_priority"])
 
 
-def test_manifest_lists_all_seven_datasets() -> None:
+def test_manifest_lists_all_eight_datasets() -> None:
     assert MANIFEST_PATH.is_file()
     manifest = load_manifest()
     assert manifest["canonical_roles"] == list(CANONICAL_ROLE_IDS)

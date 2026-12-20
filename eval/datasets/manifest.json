@@ -84,6 +84,17 @@
       "roles": ["preset-em", "preset-exec", "preset-sales"],
       "category": "executive_budget",
       "is_long": false
+    },
+    {
+      "meeting_id": "08_pl_q1_novatech_planning",
+      "title": "Planowanie Q1 — moduł subskrypcyjny, kontrakt NovaTech i ryzyka dostawy",
+      "language": "pl",
+      "format": "txt",
+      "transcript_path": "08_pl_q1_novatech_planning/transcript.txt",
+      "gold_path": "08_pl_q1_novatech_planning/gold.json",
+      "roles": ["preset-em", "preset-pm", "preset-dev", "preset-sales", "preset-exec"],
+      "category": "quarterly_planning",
+      "is_long": false
     }
   ]
 }

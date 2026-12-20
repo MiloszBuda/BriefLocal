@@ -1273,3 +1273,154 @@ async def test_extractor_sanitizes_invented_calendar_years_and_recovers_relative
     act = next(f for f in facts if f.fact_type == "action_item")
     assert act.owner == "Kasia"
     assert act.deadline == "dziś"
+
+
+@pytest.mark.asyncio
+async def test_reducer_preserves_distinct_same_deadline_actions_and_merges_duplicate_risks() -> (
+    None
+):
+    class _ControlledRiskAndActionMock(MockLLMClient):
+        async def embed_batch(self, texts: list[str], *, model: str | None = None):
+            self.embed_calls += 1
+            # 0 & 1: Weronika's 2 distinct "jutro rano" actions (cos=0.64 < 0.74 -> SEPARATE)
+            # 2 & 3: Marek's adjacent stub U017 + full U018 (cos=0.58 -> MERGED via stub rule)
+            # 4 & 5: Duplicate BUG-402 risks (cos=0.62 -> MERGED via shared ticket BUG-402)
+            # 6 & 7: Duplicate Data Science VAT delay risks (cos=0.76 + >=2 stems -> MERGED)
+            # 8: Unrelated risk (orthogonal -> SEPARATE)
+            return [
+                [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.64, float(np.sqrt(1.0 - 0.64**2)), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.58, float(np.sqrt(1.0 - 0.58**2)), 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 0.62, float(np.sqrt(1.0 - 0.62**2)), 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.76, float(np.sqrt(1.0 - 0.76**2)), 0.0],
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            ]
+
+    facts = [
+        ExtractedFact(
+            id="w-ds",
+            fact_type="action_item",
+            content="Weronika umówi sync z liderem Data Science na jutro rano.",
+            owner="Weronika",
+            deadline="jutro rano",
+            utterance_codes=["U032"],
+            base_global_importance=0.84,
+        ),
+        ExtractedFact(
+            id="w-freeze",
+            fact_type="action_item",
+            content=(
+                "Weronika zamrozi oficjalnie prace nad nowym panelem analitycznym na Q1 "
+                "i jutro rano zakomunikuje to dwóm klientom."
+            ),
+            owner="Weronika",
+            deadline="jutro rano",
+            utterance_codes=["U053"],
+            base_global_importance=0.86,
+        ),
+        ExtractedFact(
+            id="m-stub",
+            fact_type="action_item",
+            content="Marek wyśle do sprintu",
+            owner="Marek",
+            deadline="na Q4",
+            utterance_codes=["U017"],
+            base_global_importance=0.78,
+        ),
+        ExtractedFact(
+            id="m-full",
+            fact_type="action_item",
+            content="Marek rozpisuje jutro zadania na PgBouncer, indeksy i replikę bazy.",
+            owner="Marek",
+            deadline="do jutra",
+            utterance_codes=["U018"],
+            base_global_importance=0.88,
+        ),
+        ExtractedFact(
+            id="r-bug-short",
+            fact_type="risk",
+            content=(
+                "Otwarty krytyczny błąd BUG-402 powoduje podwójne księgowanie wpłat z webhooków."
+            ),
+            utterance_codes=["U020"],
+            base_global_importance=0.84,
+        ),
+        ExtractedFact(
+            id="r-bug-detail",
+            fact_type="risk",
+            content=(
+                "Krytyczny błąd BUG-402 wynika z braku klucza idempotencji w RabbitMQ "
+                "(14 błędnych transakcji w zeszłym tygodniu) i grozi rozjechaniem sald."
+            ),
+            utterance_codes=["U022"],
+            base_global_importance=0.90,
+        ),
+        ExtractedFact(
+            id="r-vat-1",
+            fact_type="risk",
+            content=(
+                "Opóźnienie dostarczenia specyfikacji podatku VAT przez zespół Data Science "
+                "zablokuje faktury wielowalutowe."
+            ),
+            utterance_codes=["U030"],
+            base_global_importance=0.82,
+        ),
+        ExtractedFact(
+            id="r-vat-2",
+            fact_type="risk",
+            content="Opóźnienie w dostarczeniu specyfikacji VAT przez zespół Data Science.",
+            utterance_codes=["U051"],
+            base_global_importance=0.85,
+        ),
+        ExtractedFact(
+            id="r-payflow",
+            fact_type="risk",
+            content="Ryzyko przegrania przetargu z konkurencją PayFlow z ceną niższą o 8%.",
+            utterance_codes=["U010"],
+            base_global_importance=0.86,
+        ),
+    ]
+
+    llm = _ControlledRiskAndActionMock()
+    reduced, _ = await reduce_and_deduplicate_facts(
+        facts=facts,
+        llm=llm,
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        enable_embeddings=True,
+    )
+
+    # 9 -> 6: Weronika's 2 tasks STAY SEPARATE; Marek's stub merges; BUG-402 merges; VAT merges!
+    assert len(reduced) == 6
+    weronika_actions = [
+        f for f in reduced if f.fact_type == "action_item" and f.owner == "Weronika"
+    ]
+    assert len(weronika_actions) == 2
+    assert any("Data Science" in f.content for f in weronika_actions)
+    assert any("panelem analitycznym" in f.content for f in weronika_actions)
+
+    marek_merged = next(f for f in reduced if f.fact_type == "action_item" and f.owner == "Marek")
+    assert marek_merged.utterance_codes == ["U017", "U018"]
+    assert "PgBouncer" in marek_merged.content
+
+    bug_risks = [f for f in reduced if f.fact_type == "risk" and "BUG-402" in f.content]
+    assert len(bug_risks) == 1
+    assert bug_risks[0].utterance_codes == ["U020", "U022"]
+    assert "RabbitMQ" in bug_risks[0].content
+
+    vat_risks = [f for f in reduced if f.fact_type == "risk" and "VAT" in f.content]
+    assert len(vat_risks) == 1
+    assert vat_risks[0].utterance_codes == ["U030", "U051"]
+
+    # Also verify Weronika's 2 distinct "jutro rano" tasks stay separate in lexical-only mode!
+    reduced_lex, _ = await reduce_and_deduplicate_facts(
+        facts=facts[:2],
+        llm=MockLLMClient(),
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        enable_embeddings=False,
+    )
+    assert len(reduced_lex) == 2

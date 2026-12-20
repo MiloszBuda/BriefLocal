@@ -893,6 +893,137 @@ def test_quota_selection_role_fallback_threshold_when_none_exceed_role_threshold
     assert sel_map["m-too-low"].in_for_you is False
 
 
+def test_quota_selection_exec_and_sales_filter_low_level_tech_while_keeping_business_risks() -> (
+    None
+):
+    from backend.app.db.seed import PRESET_ROLES
+
+    exec_role = next(r for r in PRESET_ROLES if r.id == "preset-exec")
+    sales_role = next(r for r in PRESET_ROLES if r.id == "preset-sales")
+
+    def _mk(
+        fid: str,
+        ftype: Any,
+        content: str,
+        g: float,
+        r: float,
+        *,
+        focus_sim: float,
+        deprio_sim: float,
+    ) -> ScoredFact:
+        return ScoredFact(
+            fact=ExtractedFact(
+                id=fid,
+                fact_type=ftype,
+                content=content,
+                utterance_codes=["U019"],
+                base_global_importance=g,
+            ),
+            global_importance=g,
+            role_relevance=r,
+            heuristic_global=g,
+            llm_global=g,
+            embedding_role=r,
+            max_focus_sim=focus_sim,
+            max_deprioritize_sim=deprio_sim,
+        )
+
+    scored = [
+        _mk(
+            "dec-budget",
+            "decision",
+            "Przesunięcie budżetu 70 tys. PLN na kontraktora B2B pod kontrakt NovaTech.",
+            0.92,
+            0.84,
+            focus_sim=0.56,
+            deprio_sim=0.32,
+        ),
+        _mk(
+            "metric-contract",
+            "metric",
+            "Kontrakt z NovaTech warty 420 tys. PLN rocznie (+150 tys. PLN upsellu w Q3).",
+            0.85,
+            0.90,
+            focus_sim=0.59,
+            deprio_sim=0.30,
+        ),
+        _mk(
+            "risk-sla",
+            "risk",
+            "Brak zgody NovaTech na obniżenie SLA z 99.98% do 99.9% grozi utratą kontraktu.",
+            0.88,
+            0.78,
+            focus_sim=0.54,
+            deprio_sim=0.42,
+        ),
+        _mk(
+            "risk-payflow",
+            "risk",
+            "Ryzyko przegrania przetargu z konkurencją PayFlow z ceną niższą o 8%.",
+            0.86,
+            0.80,
+            focus_sim=0.55,
+            deprio_sim=0.38,
+        ),
+        _mk(
+            "tech-endpoint",
+            "discussion_point",
+            "Stary endpoint /v1/billing/charge nie obsługuje walut i wymaga /v2/billing/charge.",
+            0.70,
+            0.62,
+            focus_sim=0.45,
+            deprio_sim=0.49,
+        ),
+        _mk(
+            "tech-integer-risk",
+            "risk",
+            "Kolumna amount typu INTEGER w tabeli invoices wymusza zmianę schematu bazy danych.",
+            0.82,
+            0.60,
+            focus_sim=0.44,
+            deprio_sim=0.48,
+        ),
+        _mk(
+            "tech-staging-risk",
+            "risk",
+            (
+                "Bałagan w danych testowych na środowisku stagingowym "
+                "i brak testów migracji w GitLab CI/CD."
+            ),
+            0.80,
+            0.58,
+            focus_sim=0.43,
+            deprio_sim=0.50,
+        ),
+    ]
+
+    exec_selected = select_facts_with_quotas(scored, exec_role, role_threshold=0.55)
+    exec_by_id = {s.fact.id: s for s in exec_selected}
+    exec_for_you = {s.fact.id for s in exec_selected if s.in_for_you}
+    exec_risks = {s.fact.id for s in exec_selected if s.fact.fact_type == "risk"}
+
+    assert "tech-endpoint" not in exec_for_you
+    assert "tech-integer-risk" not in exec_for_you
+    assert "tech-integer-risk" not in exec_risks
+    assert "tech-staging-risk" not in exec_risks
+    assert "risk-sla" in exec_risks
+    assert "risk-payflow" in exec_risks
+    assert "metric-contract" in exec_for_you
+    assert "dec-budget" in exec_by_id
+
+    sales_selected = select_facts_with_quotas(scored, sales_role, role_threshold=0.55)
+    sales_for_you = {s.fact.id for s in sales_selected if s.in_for_you}
+    sales_risks = {s.fact.id for s in sales_selected if s.fact.fact_type == "risk"}
+
+    assert "tech-endpoint" not in sales_for_you
+    assert "tech-integer-risk" not in sales_for_you
+    assert "tech-integer-risk" not in sales_risks
+    assert "tech-staging-risk" not in sales_risks
+    assert "risk-sla" in sales_risks
+    assert "risk-payflow" in sales_risks
+    assert "metric-contract" in sales_for_you
+
+
 # ---------------------------------------------------------------------------
 # Stage 7: Synthesizer tests
 # ---------------------------------------------------------------------------

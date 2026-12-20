@@ -20,13 +20,15 @@ from backend.app.models.schemas import ExtractedFact, FactType
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{2,}")
 _NUMERIC_TOKEN_RE = re.compile(r"(?<!\w)q[1-4](?!\w)|\d+(?:[.,:/-]\d+)*%?", flags=re.IGNORECASE)
 _OWNER_PARENS_RE = re.compile(r"\s*\([^)]*\)")
-_SAME_OWNER_ACTION_COSINE_THRESHOLD = 0.66
-_SAME_OWNER_ACTION_STRONG_COSINE = 0.78
-_SAME_OWNER_ACTION_STUB_COSINE = 0.55
-_SAME_OWNER_ACTION_JACCARD_THRESHOLD = 0.35
-_ACTION_STUB_MAX_CHARS = 45
+_SAME_OWNER_ACTION_COSINE_THRESHOLD = 0.74
+_ACTION_STUB_MAX_CHARS = 42
 _STUB_MAX_UTTERANCE_DIST = 3
+_RISK_DUPLICATE_COSINE_THRESHOLD = 0.72
 _UCODE_NUM_RE = re.compile(r"(\d+)")
+_ISSUE_CODE_RE = re.compile(r"\b([A-Z]{2,10}-\d{1,6})\b")
+_NON_TICKET_CODE_PREFIXES = frozenset(
+    {"SEV", "ISO", "RFC", "TLS", "HTTP", "UTF", "SHA", "PRIO", "SAML", "AUTH", "OAUTH"}
+)
 
 _TEAM_PREFIXES = frozenset({"zespół", "zespol", "team", "dział", "dzial"})
 
@@ -89,10 +91,17 @@ _ACTION_GENERIC_STOPWORDS = frozenset(
         "przygotuje",
         "przygotować",
         "przygotowac",
+        "przygotowuje",
         "wyśle",
         "wysle",
+        "wysyła",
+        "wysyla",
         "wysłać",
         "wyslac",
+        "prześle",
+        "przesle",
+        "przekaże",
+        "przekaze",
         "sprawdzi",
         "sprawdzić",
         "sprawdzic",
@@ -105,6 +114,15 @@ _ACTION_GENERIC_STOPWORDS = frozenset(
         "ustali",
         "ustalić",
         "ustalic",
+        "umówi",
+        "umowi",
+        "umówić",
+        "umowic",
+        "skontaktuje",
+        "zakomunikuje",
+        "zamrozi",
+        "odpowiada",
+        "zajmie",
         "doda",
         "dodać",
         "dodac",
@@ -116,6 +134,93 @@ _ACTION_GENERIC_STOPWORDS = frozenset(
         "akcja",
         "task",
         "action",
+        "jutro",
+        "jutra",
+        "rano",
+        "południu",
+        "poludniu",
+        "wieczorem",
+        "dziś",
+        "dzis",
+        "dzisiaj",
+        "wczoraj",
+        "poniedziałek",
+        "poniedzialek",
+        "poniedziałku",
+        "poniedzialku",
+        "wtorek",
+        "wtorku",
+        "środa",
+        "sroda",
+        "środy",
+        "srody",
+        "czwartek",
+        "czwartku",
+        "piątek",
+        "piatek",
+        "piątku",
+        "piatku",
+        "sobota",
+        "niedziela",
+        "tydzień",
+        "tydzien",
+        "tygodnia",
+        "miesiąca",
+        "miesiaca",
+        "końca",
+        "konca",
+        "przyszłego",
+        "przyszlego",
+        "oficjalnie",
+        "nowym",
+        "nowy",
+        "nową",
+        "nowa",
+        "tomorrow",
+        "today",
+        "morning",
+        "afternoon",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "week",
+        "end",
+        "send",
+        "prepare",
+        "schedule",
+        "check",
+        "update",
+        "handle",
+    }
+)
+
+_RISK_GENERIC_STOPWORDS = frozenset(
+    {
+        "ryzyko",
+        "ryzyka",
+        "ryzykiem",
+        "zagrożenie",
+        "zagrozenie",
+        "problem",
+        "problemy",
+        "bloker",
+        "blokery",
+        "krytyczny",
+        "krytyczne",
+        "otwarty",
+        "zespół",
+        "zespol",
+        "zespołu",
+        "zespolu",
+        "risk",
+        "risks",
+        "issue",
+        "issues",
+        "blocker",
+        "critical",
+        "team",
     }
 )
 
@@ -336,6 +441,82 @@ def _min_utterance_distance(codes_a: list[str], codes_b: list[str]) -> int | Non
     return min(abs(a - b) for a in nums_a for b in nums_b)
 
 
+def _unmatched_domain_token_count(short_fact: ExtractedFact, long_fact: ExtractedFact) -> int:
+    """Count distinct domain tokens in ``short_fact`` not matched by ``long_fact``."""
+    short_toks = _domain_tokens(short_fact)
+    long_toks = _domain_tokens(long_fact)
+    if not short_toks:
+        return 0
+    long_stems = {tok[:4] if len(tok) >= 4 else tok for tok in long_toks}
+    unmatched = 0
+    for tok in short_toks:
+        stem = tok[:4] if len(tok) >= 4 else tok
+        if stem in long_stems:
+            continue
+        if len(tok) >= 6 and any(
+            len(lt) >= 6 and (tok[:5] in lt or lt[:5] in tok) for lt in long_toks
+        ):
+            continue
+        unmatched += 1
+    return unmatched
+
+
+def _extract_issue_codes(text: str) -> set[str]:
+    """Extract explicit issue/ticket identifiers (e.g. ``BUG-402``, ``JIRA-123``)."""
+    codes: set[str] = set()
+    for match in _ISSUE_CODE_RE.findall(text):
+        prefix = match.split("-", 1)[0]
+        if prefix not in _NON_TICKET_CODE_PREFIXES:
+            codes.add(match)
+    return codes
+
+
+def _shared_risk_domain_concept_count(fact_a: ExtractedFact, fact_b: ExtractedFact) -> int:
+    """Count overlapping domain concepts between two risks excluding generic risk words."""
+    toks_a = _domain_tokens(fact_a) - _RISK_GENERIC_STOPWORDS
+    toks_b = _domain_tokens(fact_b) - _RISK_GENERIC_STOPWORDS
+    if not toks_a or not toks_b:
+        return 0
+    matched: set[str] = set()
+    stems_b = {tok[:4] if len(tok) >= 4 else tok for tok in toks_b}
+    for tok_a in toks_a:
+        stem_a = tok_a[:4] if len(tok_a) >= 4 else tok_a
+        if stem_a in stems_b:
+            matched.add(stem_a)
+            continue
+        if len(tok_a) >= 6:
+            for tok_b in toks_b:
+                if len(tok_b) >= 6 and (tok_a[:5] in tok_b or tok_b[:5] in tok_a):
+                    matched.add(min(tok_a[:5], tok_b[:5]))
+                    break
+    return len(matched)
+
+
+def _should_merge_duplicate_risks(
+    fact_a: ExtractedFact,
+    fact_b: ExtractedFact,
+    sim: float,
+    *,
+    enable_embeddings: bool,
+) -> bool:
+    """Merge duplicate risks sharing an explicit ticket code or strong topical + semantic match."""
+    if fact_a.fact_type != "risk" or fact_b.fact_type != "risk":
+        return False
+    if has_numeric_conflict(fact_a, fact_b):
+        return False
+
+    codes_a = _extract_issue_codes(fact_a.content)
+    codes_b = _extract_issue_codes(fact_b.content)
+    if codes_a and codes_b and bool(codes_a & codes_b):
+        return True
+
+    if enable_embeddings and sim >= _RISK_DUPLICATE_COSINE_THRESHOLD:
+        if _shared_risk_domain_concept_count(fact_a, fact_b) >= 2:
+            return True
+
+    return False
+
+
 def _should_merge_same_owner_actions(
     fact_a: ExtractedFact,
     fact_b: ExtractedFact,
@@ -343,7 +524,16 @@ def _should_merge_same_owner_actions(
     *,
     enable_embeddings: bool,
 ) -> bool:
-    """Relaxed dedup rule for same-owner action items (mid-call agreement + recap)."""
+    """Safe dedup rule for same-owner action items (mid-call agreement + recap).
+
+    NEVER merges two distinct tasks solely because they share the same owner and
+    deadline (e.g. two unrelated ``jutro rano`` tasks). Requires either:
+      1. ``>= 2`` shared meaningful domain stems, OR
+      2. high embedding cosine (``>= 0.74``) when embeddings are enabled, OR
+      3. one item is a short vague stub (``len < 42`` with ``< 2`` distinct domain
+         nouns absent from the other) and either their utterances are adjacent
+         (``<= 3``) or every domain token in the stub is already covered by the other.
+    """
     if fact_a.fact_type != "action_item" or fact_b.fact_type != "action_item":
         return False
     if not _owners_match(fact_a.owner, fact_b.owner):
@@ -352,7 +542,6 @@ def _should_merge_same_owner_actions(
         return False
 
     shared_concepts = _shared_domain_concept_count(fact_a, fact_b)
-    has_topic = shared_concepts >= 1
     # Strong topical match (>=2 shared domain concepts) overrides soft weekday recap shifts
     # (e.g. mid-call "do piątku" vs end-of-call recap "dziś" / "do wtorku").
     if _has_deadline_conflict(fact_a, fact_b) and shared_concepts < 2:
@@ -361,27 +550,22 @@ def _should_merge_same_owner_actions(
     if shared_concepts >= 2:
         return True
 
-    jaccard = lexical_jaccard(fact_a.content, fact_b.content)
-    if jaccard >= _SAME_OWNER_ACTION_JACCARD_THRESHOLD:
-        return True
-
     if enable_embeddings and sim >= _SAME_OWNER_ACTION_COSINE_THRESHOLD:
-        if has_topic or sim >= _SAME_OWNER_ACTION_STRONG_COSINE:
-            return True
+        return True
 
     len_a = len(fact_a.content.strip())
     len_b = len(fact_b.content.strip())
+    short_fact, long_fact = (fact_a, fact_b) if len_a <= len_b else (fact_b, fact_a)
     short_len = min(len_a, len_b)
     long_len = max(len_a, len_b)
     if short_len < _ACTION_STUB_MAX_CHARS and long_len >= short_len + 10:
-        utt_dist = _min_utterance_distance(fact_a.utterance_codes, fact_b.utterance_codes)
-        if (
-            _deadlines_match(fact_a.deadline, fact_b.deadline)
-            or has_topic
-            or (utt_dist is not None and utt_dist <= _STUB_MAX_UTTERANCE_DIST)
-            or (enable_embeddings and sim >= _SAME_OWNER_ACTION_STUB_COSINE)
-        ):
-            return True
+        unmatched = _unmatched_domain_token_count(short_fact, long_fact)
+        if unmatched < 2:
+            utt_dist = _min_utterance_distance(fact_a.utterance_codes, fact_b.utterance_codes)
+            if (utt_dist is not None and utt_dist <= _STUB_MAX_UTTERANCE_DIST) or (
+                shared_concepts >= 1 and unmatched == 0
+            ):
+                return True
 
     return False
 
@@ -673,7 +857,17 @@ async def reduce_and_deduplicate_facts(
                 sim,
                 enable_embeddings=enable_embeddings,
             )
-            if (standard_match or same_owner_action_match) and union(i, j):
+            duplicate_risk_match = (
+                not standard_match
+                and not same_owner_action_match
+                and _should_merge_duplicate_risks(
+                    facts[i],
+                    facts[j],
+                    sim,
+                    enable_embeddings=enable_embeddings,
+                )
+            )
+            if (standard_match or same_owner_action_match or duplicate_risk_match) and union(i, j):
                 linked_sims[(i, j)] = sim
 
     clusters_by_root: dict[int, list[int]] = {}

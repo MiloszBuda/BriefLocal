@@ -1,0 +1,63 @@
+[00:00:05] Ola: Cześć wszystkim. Zaczynamy spotkanie planistyczne na pierwszy kwartał. Mamy pół godziny, żeby omówić status prac nad nową wersją modułu subskrypcyjnego, incydenty z zeszłego tygodnia oraz zapytania od naszego największego leada, firmy NovaTech. Dawid, Bartek, Julia, Kamil, Weronika – wszyscy są?
+[00:00:22] Bartek: Cześć, jestem.
+[00:00:25] Dawid: Hej, obecny.
+[00:00:28] Julia: Dzień dobry, jestem.
+[00:00:31] Kamil: Cześć wszystkim.
+[00:00:34] Weronika: Hej, słychać mnie.
+[00:00:39] Ola: Świetnie. Zacznijmy od tematu, który najbardziej pali – sprzedaży i wymagań NovaTech. Kamil, jak wygląda sytuacja po wczorajszym demo?
+[00:01:02] Kamil: Demo poszło nieźle, ale mamy twardą obiekcję po stronie klienta. NovaTech jest gotowy podpisać kontrakt na 420 tysięcy złotych rocznie, z możliwością upsellu w Q3 o kolejne 150 tysięcy, ale wymagają wsparcia dla płatności wielowalutowych z automatycznym przewalutowaniem po kursie EBC oraz SSO przez SAML 2.0.
+[00:01:45] Ola: A jaki jest ich docelowy termin wdrożenia?
+[00:01:52] Kamil: Chcą uruchomić pilotaż do 15 lutego, a pełny rollout zrobić do końca marca. Nasza konkurencja, PayFlow, już złożyła im ofertę z niższą ceną o 8% i obiecuje, że ma wielowalutowość w standardzie. Naszą przewagą jest lepsze API i szybszy support, ale bez SSO i walut w Q1 przegramy ten przetarg.
+[00:02:38] Julia: Zaraz, czy w tym budżecie 420 tysięcy jest uwzględniony jakiś rabat wdrożeniowy?
+[00:02:48] Kamil: Nie, to cena cennikowa, ale w umowie chcą zapisać SLA na poziomie 99.98% i kary umowne 2% wartości miesięcznej faktury za każde 30 minut niedostępności w godzinach pracy.
+[00:03:20] Weronika: Z punktu widzenia produktu – wielowalutowość była na naszej roadmapie dopiero na Q3. Jeśli wrzucimy ją teraz na Q1, to musimy wyrzucić z zakresu prace nad nowym panelem analitycznym dla obecnych klientów oraz przeprojektowanie onboardingu.
+[00:04:05] Ola: Jak duży to jest ból dla obecnych użytkowników? Co mówi feedback z ostatniego kwartału?
+[00:04:18] Weronika: Na onboarding narzeka głównie segment małych firm – około 30% nowych użytkowników odpada na trzecim kroku rejestracji. Ale jeśli chodzi o panel analityczny, to pytają o niego tylko dwaj obecni klienci. Jeśli musimy ciąć scope, to lepiej obciąć analitykę, a zostawić przynajmniej poprawki w onboardingu, bo inaczej spalimy budżet marketingowy na pozyskiwanie ruchu, który nie konwertuje.
+[00:05:10] Julia: Zgadzam się z Weroniką. W Q4 wydaliśmy na kampanie płatne 180 tysięcy, a koszt pozyskania klienta wzrósł o 18%. Nie możemy sobie pozwolić na dziurawe sito. Z drugiej strony, kontrakt z NovaTech to jest 15% naszego założonego wzrostu przychodu na ten rok, więc ROI z przesunięcia zasobów jest oczywiste.
+[00:06:00] Ola: Dobra, spójrzmy na technologię. Bartek, Dawid – jak wygląda nasz dług techniczny, architektura i czy realnie damy radę dowieźć wielowalutowość i SAML 2.0 do połowy lutego?
+[00:06:32] Bartek: Szczerze? SAML 2.0 to nie jest duży problem, możemy użyć gotowej biblioteki i podpiąć ją pod nasz serwis autoryzacji. To jest estymacja na około 2 tygodnie pracy dla jednego dewelopera. Gorzej z wielowalutowością.
+[00:07:05] Dawid: Potwierdzam. W naszej obecnej architekturze kolumna `amount` w tabeli `invoices` i `subscriptions` jest zapisana jako typ `INTEGER` bez informacji o walucie – system zakłada na sztywno, że wszystko jest w PLN. Do tego mamy stary endpoint `/v1/billing/charge`, który nie obsługuje obiektów walutowych. Żeby to zrobić porządnie, musimy zmienić schemat bazy danych, napisać migrację bez downtime'u i wypuścić nowy endpoint `/v2/billing/charge`.
+[00:08:02] Bartek: Sama integracja z API EBC do pobierania kursów to jeden sprint, ale testy regresji starego API i poprawki w mikroserwisie fakturowania zjedzą nam kolejne trzy tygodnie. Do tego musimy doliczyć bugi z zeszłego tygodnia – przypominam, że mamy otwarty krytyczny błąd `BUG-402`, gdzie webhooki z bramki płatniczej potrafią przyjść podwójnie i zaksięgować wpłatę dwa razy.
+[00:08:55] Ola: Co się dzieje z `BUG-402`? Myślałam, że to już zamknięte.
+[00:09:05] Dawid: Naprawiliśmy doraźnie w bazie danych 14 błędnych transakcji z zeszłego tygodnia, ale prawdziwa przyczyna to brak klucza idempotencji w naszej kolejce RabbitMQ. Muszę na to poświęcić 4 dni w tym sprincie, bo inaczej przy większym ruchu z NovaTech posypią nam się salda.
+[00:09:50] Ola: Jak wyglądają środowiska i deployment pod kątem tych zmian?
+[00:10:15] Dawid: Środowisko stagingowe stoi, ale mamy tam straszny bajzel w danych testowych po ostatnich testach wydajnościowych. Zanim zaczniemy testować wielowalutowość, musimy odświeżyć zanonimizowany zrzut bazy i zaktualizować pipeline CI/CD w GitLabie, żeby odpalał testy migracji na każdym merge requeście. To jest blokujące dla QA.
+[00:11:02] Ola: Przejdźmy do zasobów i velocity zespołu. Bartek, ile realnie mocy przerobowych mamy w Q1?
+[00:11:25] Bartek: W zespole backendu mamy cztery osoby, ale nasze velocity w Q4 spadło z 60 do 42 story pointów na sprint. Główny powód to ciągłe przerywniki – gaszenie pożarów z produkcji i brak jasno określonej osoby do triażowania bugów. Dodatkowo, Michał odchodzi z firmy z końcem stycznia, a rekrutacja na jego miejsce jeszcze nie ruszyła.
+[00:12:18] Julia: Michał odchodzi? Nie miałam tego w raportach HR. Czy to oznacza, że musimy zamrozić jakieś inne inicjatywy?
+[00:12:35] Bartek: Tak, złożył wypowiedzenie wczoraj. Zostajemy w trójkę na backendzie przez cały luty i prawdopodobnie marzec, zanim znajdziemy i wdrożymy nową osobę. Z trójką ludzi i tym długiem technicznym nie dowieziemy wielowalutowości, SAML-a, naprawy onboardingu i jeszcze naprawiania bugów.
+[00:13:20] Ola: To jest kluczowe ryzyko dostawy. Co z innymi zespołami? Jakie mamy zależności?
+[00:13:35] Weronika: Jesteśmy zależni od zespołu Data Science, który ma nam dostarczyć nowy model liczenia podatku VAT dla transakcji zagranicznych. Jeśli nie dostaniemy od nich specyfikacji do przyszłego piątku, to Bartek i Dawid nie ruszą z fakturami wielowalutowymi.
+[00:14:15] Ola: Kto odpowiada za kontakt z Data Science?
+[00:14:25] Weronika: Ja się tym zajmę. Umówię sync z ich liderem na jutro rano.
+[00:14:40] Julia: Wracając do staffingu – skoro Michał odchodzi, czy mamy budżet na wsparcie kontraktora (B2B) na dwa miesiące, żeby dowieźć NovaTech? Koszt seniora B2B to około 30-35 tysięcy miesięcznie, czyli 70 tysięcy za Q1. Przy kontrakcie na 420 tysięcy rocznie to jest inwestycja, która spina się biznesowo.
+[00:15:25] Ola: To jest świetna decyzja. Z mojej strony mogę uruchomić nasz zaprzyjaźniony software house – mogą nam dać jednego seniora od poniedziałku, który już zna naszą technologię (Python i PostgreSQL).
+[00:16:00] Bartek: Jeśli ten kontraktor weźmie na siebie SAML 2.0 i odciąży Dawida w `BUG-402`, to my w trójkę w zespole wewnętrznym skupimy się wyłącznie na architekturze wielowalutowej i `/v2/billing/charge`. Wtedy termin 15 lutego na pilotaż jest na styk, ale realny.
+[00:16:50] Kamil: Chwila, czyli mamy gwarancję, że 15 lutego oddamy NovaTech wersję gotową do testów pilotażowych? Bo ja muszę im dzisiaj wysłać zaktualizowany harmonogram.
+[00:17:12] Ola: Nie dawaj im twardej gwarancji na pełną wielowalutowość 15 lutego. Zaproponuj etapowanie: 15 lutego uruchamiamy pilotaż z SAML 2.0 i płatnościami w EUR oraz USD (kurs EBC), a pełną automatyzację raportów księgowych i pozostałe waluty dowozimy do 15 marca przed pełnym rolloutem.
+[00:18:05] Kamil: To brzmi bardzo rozsądnie, oni na start potrzebują właśnie EUR i USD. A co z tym zapisem o karach umownych i SLA 99.98%?
+[00:18:30] Julia: Nie możemy się zgodzić na SLA 99.98% przy obecnej stabilności bazy danych i błędzie `BUG-402`. Maksimum, na jakie zarząd się zgodzi, to 99.9% z wyłączeniem planowanych okien serwisowych i limit kar do 5% miesięcznej faktury. Jeśli się nie zgodzą, musimy eskalować to do CEO.
+[00:19:15] Kamil: Okej, zanotowane. Użyję tego jako karty przetargowej w negocjacjach – damy im SLA 99.9%, ale w zamian dorzucimy bezpłatny pakiet godzin wdrożeniowych naszego supportu na start.
+[00:19:50] Weronika: Wróćmy jeszcze na chwilę do moich priorytetów i roadmapy na Q1. Skoro backend jest w 100% zajęty NovaTech, to co robimy z frontendem? Frontendowcy nie mają tyle roboty przy SAML i API v2.
+[00:20:25] Ola: Bardzo dobra uwaga. Zespół frontendowy może w tym czasie wziąć na siebie poprawki w onboardingu dla segmentu SMB, które obniżą ten 30-procentowy spadek konwersji. Czy potrzebują do tego zmian w API?
+[00:20:52] Weronika: Nie, wszystkie endpointy już są, to jest czysta zmiana w UI/UX i uproszczenie formularza z czterech kroków do dwóch. Makiety w Figmie są gotowe.
+[00:21:20] Bartek: Procesowo musimy jeszcze jedną rzecz poprawić, żeby velocity nam znowu nie siadło. Wprowadźmy od przyszłego sprintu zasadę "Batman" – czyli jedna osoba z zespołu co tydzień zajmuje się tylko bugami z produkcji i wsparciem, a reszta ma święty spokój i nie jest odrywana od zadań projektowych.
+[00:22:05] Ola: Zatwierdzam. To od razu rozwiąże problem przerywników.
+[00:22:25] Dawid: Jeszcze jedna sprawa techniczna – czy w Q1 mamy w planach migrację bazy danych PostgreSQL z wersji 14 na 16? Bo wsparcie dla 14 powoli się kończy, a mamy też nowe indeksy wydajnościowe.
+[00:22:58] Bartek: Nie, to by było samobójstwo robić migrację silnika bazy w tym samym czasie, kiedy zmieniamy schemat tabel pod wielowalutowość. Przesuwamy upgrade PostgreSQL na Q2.
+[00:23:30] Julia: Podsumujmy jeszcze budżet i główne kamienie milowe na Q1, żebym mogła wrzucić to do prezentacji dla zarządu w piątek.
+[00:23:55] Ola: Jasne. Po pierwsze: przesuwamy budżet i dodajemy 70 tysięcy złotych na zewnętrznego kontraktora B2B na dwa miesiące, żeby zrekompensować odejście Michała. Po drugie: cel strategiczny na Q1 to domknięcie kontraktu z NovaTech wartego 420 tysięcy rocznie oraz zatrzymanie spadku konwersji w SMB.
+[00:24:45] Julia: A kluczowe ryzyka biznesowe?
+[00:24:55] Ola: Pierwsze to opóźnienie w dostarczeniu specyfikacji VAT przez zespół Data Science. Drugie to brak zgody NovaTech na obniżenie SLA z 99.98% do 99.9%. Trzecie to ryzyko przegrania przetargu z PayFlow, jeśli etapowanie wdrożenia na 15 lutego i 15 marca im nie wystarczy.
+[00:25:40] Kamil: Ja się skontaktuję z NovaTech jeszcze dzisiaj po południu i dam znać na Slacku, jak zareagowali na propozycję SLA i harmonogramu.
+[00:26:10] Weronika: Ja zamrożę oficjalnie prace nad nowym panelem analitycznym na Q1 i jutro rano zakomunikuję to dwóm klientom, którzy o niego pytali, żeby nie było zaskoczenia.
+[00:26:45] Dawid: Ja biorę na siebie naprawę `BUG-402` z kluczem idempotencji w RabbitMQ i odświeżenie środowiska stagingowego do końca tygodnia.
+[00:27:15] Bartek: Ja przygotowuję listę zadań dla kontraktora na SAML 2.0 i od poniedziałku startujemy z rotacją "Batman" do obsługi bugów.
+[00:27:40] Ola: Ja załatwiam formalności z software house'em i umowę B2B do piątku oraz pomagam Julii z finalnym slajdem o ryzykach dla zarządu.
+[00:28:15] Ola: Czy mamy jeszcze jakieś blokery, pytania albo tematy, których nie poruszyliśmy?
+[00:28:30] Kamil: Z mojej strony wszystko jasne.
+[00:28:35] Weronika: U mnie też czysto.
+[00:28:40] Bartek: Wszystko mamy.
+[00:28:45] Dawid: Super, dzięki.
+[00:28:50] Julia: Dzięki, do usłyszenia w piątek na przeglądzie zarządu.
+[00:28:55] Ola: Dzięki wszystkim za konkretną rozmowę, miłego dnia!

@@ -134,13 +134,25 @@ _FOCUS_EXPANSION_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
 
 _DEPRIO_EXPANSION_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (
-        ("szczegóły tech", "szczegoly tech", "niskopoziom", "implementac", "ci/cd"),
+        (
+            "szczegóły tech",
+            "szczegoly tech",
+            "szczegóły implement",
+            "szczegoly implement",
+            "niskopoziom",
+            "implementac",
+            "ci/cd",
+        ),
         "low-level technical implementation details server latency milliseconds req/s "
-        "database SQL indexes PgBouncer config Kubernetes nodes CI/CD pipelines",
+        "endpoint /v1/ /v2/ kolumna INTEGER SQL schemat bazy migracja API mikroserwis "
+        "staging dane testowe regresja CI/CD GitLab RabbitMQ webhook idempotencja story point "
+        "PgBouncer config Kubernetes nodes",
     ),
     (
-        ("refactoring", "dług tech", "dlug tech"),
-        "internal code refactoring technical debt Kubernetes memory OOMKilled SSL certificates "
+        ("refactoring", "refaktoring", "dług tech", "dlug tech"),
+        "internal code refactoring technical debt endpoint /v1/ /v2/ kolumna INTEGER SQL "
+        "schemat bazy migracja API mikroserwis staging dane testowe regresja CI/CD GitLab "
+        "RabbitMQ webhook idempotencja story point Kubernetes memory OOMKilled SSL certificates "
         "database latency req/s PgBouncer connection pooling",
     ),
     (

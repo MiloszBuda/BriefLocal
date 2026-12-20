@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -22,6 +23,44 @@ _ROLE_FALLBACK_THRESHOLD = 0.42
 _OTHER_TOPICS_MIN_GLOBAL_IMPORTANCE = 0.55
 _PREFERRED_FOR_YOU_TYPES: frozenset[FactType] = frozenset(
     {"metric", "discussion_point", "decision"}
+)
+
+_TECH_DEPRIO_ROLE_TRIGGERS: tuple[str, ...] = (
+    "szczegóły tech",
+    "szczegoly tech",
+    "szczegóły implement",
+    "szczegoly implement",
+    "implementac",
+    "niskopoziom",
+    "dług tech",
+    "dlug tech",
+    "refactor",
+    "refaktor",
+    "ci/cd",
+)
+
+_LOW_LEVEL_TECH_STRONG_RE = re.compile(
+    r"(?:/v\d+/|(?<!\w)endpoint\w*|(?<!\w)integer\b|(?<!\w)varchar\b|schemat\w*\s+baz|"
+    r"kolumn\w*\s+[`'\"]?\w+|(?<!\w)ci/cd\b|(?<!\w)gitlab\b|(?<!\w)rabbitmq\b|"
+    r"idempotenc\w*|story\s+point\w*|dan\w*\s+testow\w*|merge\s+request\w*|"
+    r"refaktor\w*|refactor\w*|dług\w*\s+techniczn\w*|dlug\w*\s+techniczn\w*|"
+    r"test\w*\s+regresj\w*|estymacj\w*\s+regresj\w*|środowisk\w*\s+staging\w*|"
+    r"srodowisk\w*\s+staging\w*)",
+    flags=re.IGNORECASE,
+)
+
+_LOW_LEVEL_TECH_SOFT_RE = re.compile(
+    r"(?:\bsql\b|\bstaging\w*\b|\bregresj\w*\b|\bwebhook\w*\b|\bmikroserwis\w*\b|"
+    r"\bapi\b|\bmigracj\w*\b|\bkolumn\w*\b|\bpgbouncer\b|\bkubernetes\b)",
+    flags=re.IGNORECASE,
+)
+
+_BUSINESS_RISK_SIGNAL_RE = re.compile(
+    r"(?:\bsla\b|kontrakt\w*|kar\w*\s+umown\w*|przetarg\w*|konkurenc\w*|budżet\w*|budzet\w*|"
+    r"\broi\b|przychod\w*|\bmrr\b|\barr\b|\bchurn\b|\bebitda\b|compliance|\brodo\b|\bgdpr\b|"
+    r"\baudyt\w*\b|\biso\s*\d+|podat\w*\s+vat|\bvat\b|prawn\w*|utrat\w*\s+klient|"
+    r"eskalacj\w*\s+do\s+ceo|\bcfo\b|\bceo\b|zarząd\w*|zarzad\w*|upsell\w*)",
+    flags=re.IGNORECASE,
 )
 
 
@@ -88,12 +127,62 @@ def _max_topic_lexical(sf: ScoredFact, topics: list[str]) -> float:
     return max((_lexical_similarity(text, topic) for topic in topics if topic.strip()), default=0.0)
 
 
+def _role_deprioritizes_tech(role: RoleProfile) -> bool:
+    return any(
+        any(trig in dep.lower() for trig in _TECH_DEPRIO_ROLE_TRIGGERS)
+        for dep in role.deprioritize
+    )
+
+
+def _has_low_level_tech_signal(text: str) -> bool:
+    if _LOW_LEVEL_TECH_STRONG_RE.search(text):
+        return True
+    soft_hits = {m.group(0).lower()[:5] for m in _LOW_LEVEL_TECH_SOFT_RE.finditer(text)}
+    return len(soft_hits) >= 2
+
+
+def _has_business_risk_signal(text: str) -> bool:
+    return bool(_BUSINESS_RISK_SIGNAL_RE.search(text))
+
+
 def _is_deprioritized_fact(sf: ScoredFact, role: RoleProfile) -> bool:
     """Return True when a fact clearly matches ``role.deprioritize`` over ``role.focus_topics``."""
-    if sf.max_deprioritize_sim >= 0.50 and sf.max_deprioritize_sim > sf.max_focus_sim + 0.03:
-        return True
     if not role.deprioritize:
         return False
+
+    is_business_role = role.detail_level == "low" or "risk" not in set(role.always_include)
+    text = _fact_match_text(sf)
+    has_biz_signal = _has_business_risk_signal(text)
+
+    if sf.max_deprioritize_sim >= 0.50 and sf.max_deprioritize_sim > sf.max_focus_sim + 0.03:
+        keep_biz = (
+            is_business_role
+            and has_biz_signal
+            and sf.max_deprioritize_sim <= sf.max_focus_sim + 0.12
+        )
+        if not keep_biz:
+            return True
+
+    if is_business_role and _role_deprioritizes_tech(role):
+        # Slightly tighter embedding guard when deprioritize clearly exceeds focus for
+        # Executive (detail_level="low") or Sales (risk not in always_include).
+        if (
+            sf.max_deprioritize_sim >= 0.46
+            and sf.max_deprioritize_sim > sf.max_focus_sim + 0.02
+            and not has_biz_signal
+        ):
+            return True
+        # Keep low-level engineering/implementation facts (endpoints, DB column types,
+        # staging test data, regression estimates, internal refactoring) out of
+        # Executive/Sales highlights & risks while preserving genuine business risks.
+        if (
+            _has_low_level_tech_signal(text)
+            and not has_biz_signal
+            and sf.max_focus_sim <= sf.max_deprioritize_sim + 0.05
+            and _max_topic_lexical(sf, role.focus_topics) < 0.45
+        ):
+            return True
+
     lex_deprio = _max_topic_lexical(sf, role.deprioritize)
     if lex_deprio < 0.55:
         return False
@@ -329,7 +418,12 @@ def select_facts_with_quotas(
                 and sf.global_importance >= _OTHER_TOPICS_MIN_GLOBAL_IMPORTANCE
             ]
             other_candidates.sort(
-                key=lambda sf: (-sf.global_importance, -sf.role_relevance, sf.fact.id)
+                key=lambda sf: (
+                    _is_deprioritized_fact(sf, role),
+                    -sf.global_importance,
+                    -sf.role_relevance,
+                    sf.fact.id,
+                )
             )
             for sf in other_candidates[:needed_other]:
                 selected_by_id[sf.fact.id] = SelectedFact(
@@ -348,6 +442,11 @@ def select_facts_with_quotas(
             for sf in scored_facts
             if sf.fact.id not in selected_by_id
             and not (sf.fact.fact_type not in always_include and _is_deprioritized_fact(sf, role))
+            and not (
+                role.detail_level == "low"
+                and sf.fact.fact_type == "risk"
+                and _is_deprioritized_fact(sf, role)
+            )
         ]
         remaining.sort(
             key=lambda sf: (
