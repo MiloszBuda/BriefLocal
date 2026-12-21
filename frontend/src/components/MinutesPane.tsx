@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
@@ -81,12 +81,15 @@ export function MinutesPane({
   onClickCitations,
 }: MinutesPaneProps) {
   const [expandedScores, setExpandedScores] = useState<Record<string, boolean>>({});
-  const activeSet = new Set(activeHighlightedCodes);
+  const activeSet = useMemo(() => new Set(activeHighlightedCodes), [activeHighlightedCodes]);
 
-  const utteranceMap = new Map<string, Utterance>();
-  for (const u of utterances) {
-    utteranceMap.set(u.utterance_code, u);
-  }
+  const utteranceMap = useMemo(() => {
+    const map = new Map<string, Utterance>();
+    for (const u of utterances) {
+      map.set(u.utterance_code, u);
+    }
+    return map;
+  }, [utterances]);
 
   const toggleScore = (id: string) => {
     setExpandedScores((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -282,13 +285,23 @@ export function MinutesPane({
                 return (
                   <div
                     key={item.id}
+                    tabIndex={!editMode && codes.length > 0 ? 0 : undefined}
                     onClick={() => !editMode && codes.length > 0 && onClickCitations(codes)}
-                    className={`py-3 px-2 -mx-2 rounded-[4px] transition ${
+                    onKeyDown={(e) => {
+                      if (editMode || codes.length === 0 || e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onClickCitations(codes);
+                      }
+                    }}
+                    className={`py-3 px-2 -mx-2 rounded-[4px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
                       editMode
                         ? ''
                         : isSelected
                           ? 'cursor-pointer'
-                          : 'hover:bg-[var(--surface-subtle)] cursor-pointer'
+                          : codes.length > 0
+                            ? 'hover:bg-[var(--surface-subtle)] cursor-pointer'
+                            : ''
                     }`}
                     style={
                       !editMode && isSelected
@@ -352,8 +365,9 @@ export function MinutesPane({
                           <button
                             type="button"
                             onClick={() => deleteActionItem(item.id)}
-                            className="mt-5 p-1.5 text-[var(--ink-muted)] hover:text-rose-600 cursor-pointer"
+                            className="mt-5 p-1.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
                             title="Usuń zadanie"
+                            aria-label="Usuń zadanie"
                           >
                             <Trash2 className="h-4 w-4" />
                           </button>
@@ -506,13 +520,23 @@ function BulletSection({
             return (
               <div
                 key={bullet.id}
+                tabIndex={!editMode && codes.length > 0 ? 0 : undefined}
                 onClick={() => !editMode && codes.length > 0 && onClickCitations(codes)}
-                className={`py-3 px-2.5 -mx-2.5 rounded-[4px] transition ${
+                onKeyDown={(e) => {
+                  if (editMode || codes.length === 0 || e.target !== e.currentTarget) return;
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onClickCitations(codes);
+                  }
+                }}
+                className={`py-3 px-2.5 -mx-2.5 rounded-[4px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
                   editMode
                     ? ''
                     : isSelected
                       ? 'cursor-pointer'
-                      : 'hover:bg-[var(--surface-subtle)] cursor-pointer'
+                      : codes.length > 0
+                        ? 'hover:bg-[var(--surface-subtle)] cursor-pointer'
+                        : ''
                 }`}
                 style={
                   !editMode && isSelected
@@ -537,8 +561,9 @@ function BulletSection({
                     <button
                       type="button"
                       onClick={() => onDelete(bullet.id)}
-                      className="p-1.5 text-[var(--ink-muted)] hover:text-rose-600 cursor-pointer"
+                      className="p-1.5 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
                       title="Usuń punkt"
+                      aria-label="Usuń punkt"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -644,28 +669,40 @@ function BulletMetaFooter({
   onToggleScore: () => void;
   onClickCitations: (codes: string[]) => void;
 }) {
-  const spans =
-    bullet.source_spans && bullet.source_spans.length > 0
-      ? bullet.source_spans.map((s) => {
-          const utt = utteranceMap.get(s.utterance_code);
-          return {
-            code: s.utterance_code,
-            label: formatCitationLabel(
-              s.utterance_code,
-              s.start_sec ?? utt?.start_sec,
-              utt?.seq_index,
-            ),
-            speaker: s.speaker || utt?.speaker || '',
-          };
-        })
-      : (bullet.utterance_codes ?? []).map((code) => {
-          const utt = utteranceMap.get(code);
-          return {
-            code,
-            label: formatCitationLabel(code, utt?.start_sec, utt?.seq_index),
-            speaker: utt?.speaker || '',
-          };
-        });
+  const spans = (() => {
+    const raw =
+      bullet.source_spans && bullet.source_spans.length > 0
+        ? bullet.source_spans.map((s) => {
+            const utt = utteranceMap.get(s.utterance_code);
+            return {
+              code: s.utterance_code,
+              label: formatCitationLabel(
+                s.utterance_code,
+                s.start_sec ?? utt?.start_sec,
+                utt?.seq_index,
+              ),
+              speaker: s.speaker || utt?.speaker || '',
+            };
+          })
+        : (bullet.utterance_codes ?? []).map((code) => {
+            const utt = utteranceMap.get(code);
+            return {
+              code,
+              label: formatCitationLabel(code, utt?.start_sec, utt?.seq_index),
+              speaker: utt?.speaker || '',
+            };
+          });
+
+    const seen = new Set<string>();
+    const deduped: typeof raw = [];
+    for (const item of raw) {
+      if (!seen.has(item.code)) {
+        seen.add(item.code);
+        deduped.push(item);
+      }
+    }
+    return deduped;
+  })();
 
   const hasWarningNote =
     Boolean(bullet.verification_note) &&

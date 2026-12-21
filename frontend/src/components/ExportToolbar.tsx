@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Check, Copy, Download } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Check, Copy, Download } from 'lucide-react';
 import { apiClient } from '../api/client';
 import type { MinutesDocument } from '../types/api';
 import { minutesToMarkdown } from '../utils/markdown';
@@ -8,6 +8,7 @@ interface ExportToolbarProps {
   runId: string;
   activeDoc: MinutesDocument;
   hasEditedVersion: boolean;
+  hasUnsavedEdits?: boolean;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -15,10 +16,20 @@ export function ExportToolbar({
   runId,
   activeDoc,
   hasEditedVersion,
+  hasUnsavedEdits = false,
   onNotify,
 }: ExportToolbarProps) {
   const [downloading, setDownloading] = useState<'md' | 'docx' | 'json' | null>(null);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const safeSlug = activeDoc.meeting_title
     .toLowerCase()
@@ -36,9 +47,13 @@ export function ExportToolbar({
         `${safeSlug || 'minutes'}-${activeDoc.role_name.toLowerCase().replace(/\s+/g, '-')}`,
       );
       onNotify(
-        'success',
+        hasUnsavedEdits ? 'info' : 'success',
         `Pobrano plik .${format.toUpperCase()}`,
-        hasEditedVersion ? 'Wyeksportowano wersję po ręcznej edycji.' : undefined,
+        hasUnsavedEdits
+          ? 'Wyeksportowano ostatnią zapisaną wersję z serwera (niezapisane zmiany z edytora nie zostały uwzględnione).'
+          : hasEditedVersion
+            ? 'Wyeksportowano wersję po ręcznej edycji.'
+            : undefined,
       );
     } catch (err) {
       onNotify(
@@ -59,41 +74,65 @@ export function ExportToolbar({
       onNotify(
         'success',
         'Skopiowano do schowka',
-        hasEditedVersion ? 'Uwzględniono ręczne poprawki.' : undefined,
+        hasUnsavedEdits
+          ? 'Skopiowano bieżący szkic z edytora.'
+          : hasEditedVersion
+            ? 'Uwzględniono ręczne poprawki.'
+            : undefined,
       );
-      setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 2000);
     } catch {
       onNotify('error', 'Nie udało się skopiować do schowka');
     }
   };
 
+  const serverExportNote = hasUnsavedEdits
+    ? ' (eksportuje ostatnią zapisaną wersję z serwera)'
+    : '';
+
   return (
     <div className="flex items-center gap-1.5 flex-wrap">
+      {hasUnsavedEdits && (
+        <span
+          title="Eksport plików (MD/DOCX/JSON) pobiera ostatnią zapisaną wersję z serwera. Zapisz zmiany przed eksportem lub użyj Kopiuj."
+          className="inline-flex items-center gap-1 rounded-[4px] border border-amber-600/40 bg-amber-500/10 px-1.5 py-1 font-mono text-[10px] font-medium text-amber-800 dark:text-amber-300"
+        >
+          <AlertTriangle className="h-3 w-3 shrink-0" />
+          <span>Niezapisane</span>
+        </span>
+      )}
+
       <div className="inline-flex items-center rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface)] overflow-hidden divide-x divide-[var(--border-strong)]">
         <button
           type="button"
-          onClick={() => handleDownload('md')}
+          onClick={() => void handleDownload('md')}
           disabled={downloading !== null}
           className="px-2.5 py-1.5 font-mono text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)] disabled:opacity-45 transition cursor-pointer"
-          title="Pobierz Markdown (.md)"
+          title={`Pobierz Markdown (.md)${serverExportNote}`}
         >
           MD
         </button>
         <button
           type="button"
-          onClick={() => handleDownload('docx')}
+          onClick={() => void handleDownload('docx')}
           disabled={downloading !== null}
           className="px-2.5 py-1.5 font-mono text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)] disabled:opacity-45 transition cursor-pointer"
-          title="Pobierz Word (.docx)"
+          title={`Pobierz Word (.docx)${serverExportNote}`}
         >
           DOCX
         </button>
         <button
           type="button"
-          onClick={() => handleDownload('json')}
+          onClick={() => void handleDownload('json')}
           disabled={downloading !== null}
           className="px-2.5 py-1.5 font-mono text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)] disabled:opacity-45 transition cursor-pointer"
-          title="Pobierz JSON (.json)"
+          title={`Pobierz JSON (.json)${serverExportNote}`}
         >
           JSON
         </button>
@@ -101,7 +140,7 @@ export function ExportToolbar({
 
       <button
         type="button"
-        onClick={handleCopyMarkdown}
+        onClick={() => void handleCopyMarkdown()}
         className="btn-editorial-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
         title="Kopiuj notatki jako Markdown"
       >

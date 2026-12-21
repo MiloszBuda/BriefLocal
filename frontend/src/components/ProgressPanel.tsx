@@ -143,11 +143,12 @@ export function ProgressPanel({
             <button
               type="button"
               onClick={onCancel}
-              className="btn-editorial-secondary p-1.5 cursor-pointer"
-              title="Wróć"
-              aria-label="Wróć"
+              className="btn-editorial-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium cursor-pointer"
+              title={isFailed || isCompleted ? 'Wróć' : 'Anuluj przetwarzanie'}
+              aria-label={isFailed || isCompleted ? 'Wróć' : 'Anuluj przetwarzanie'}
             >
-              <X className="h-4 w-4" />
+              <X className="h-3.5 w-3.5" />
+              {!isFailed && !isCompleted && <span className="hidden sm:inline">Anuluj</span>}
             </button>
           </div>
         </div>
@@ -155,8 +156,10 @@ export function ProgressPanel({
         <div className="p-6 space-y-6">
           {/* Stage Stepper */}
           <div
-            className={`grid gap-1.5 ${
-              showTranscription ? 'grid-cols-4 sm:grid-cols-8' : 'grid-cols-7'
+            className={`grid gap-2 ${
+              showTranscription
+                ? 'grid-cols-2 sm:grid-cols-4 md:grid-cols-8'
+                : 'grid-cols-3 sm:grid-cols-4 md:grid-cols-7'
             }`}
           >
             {stages.map((st, idx) => {
@@ -177,9 +180,9 @@ export function ProgressPanel({
                           }
                         : failedHere
                           ? {
-                              backgroundColor: '#B91C1C',
-                              borderColor: '#B91C1C',
-                              color: '#FFFFFF',
+                              backgroundColor: 'var(--danger)',
+                              borderColor: 'var(--danger)',
+                              color: 'var(--danger-fg)',
                             }
                           : active
                             ? {
@@ -210,7 +213,7 @@ export function ProgressPanel({
                         : done
                           ? 'var(--ink)'
                           : failedHere
-                            ? '#B91C1C'
+                            ? 'var(--danger)'
                             : 'var(--ink-muted)',
                     }}
                   >
@@ -242,7 +245,7 @@ export function ProgressPanel({
                 style={{
                   width: `${percent}%`,
                   backgroundColor: isFailed
-                    ? '#B91C1C'
+                    ? 'var(--danger)'
                     : isCompleted
                       ? 'var(--cta-bg)'
                       : 'var(--accent)',
@@ -253,8 +256,11 @@ export function ProgressPanel({
 
           {/* Error Box */}
           {isFailed && (
-            <div className="rounded-[4px] border border-rose-600/40 bg-rose-500/5 p-4 space-y-3">
-              <div className="flex items-start gap-2.5 text-rose-700 dark:text-rose-300">
+            <div
+              className="rounded-[4px] border bg-rose-500/5 p-4 space-y-3"
+              style={{ borderColor: 'color-mix(in srgb, var(--danger) 45%, transparent)' }}
+            >
+              <div className="flex items-start gap-2.5" style={{ color: 'var(--danger)' }}>
                 <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
                 <div className="text-xs">
                   <p className="font-semibold">Wystąpił błąd podczas generowania</p>

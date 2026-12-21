@@ -37,6 +37,10 @@
     --cta-bg: #161514;
     --cta-bg-hover: #2E2C2A;
     --cta-fg: #FFFFFF;
+
+    /* Semantic Danger / Error (high-contrast Light) */
+    --danger: #B91C1C;
+    --danger-fg: #FFFFFF;
   }
 
   .dark {
@@ -62,6 +66,10 @@
     --cta-bg-hover: #FFFFFF;
     --cta-fg: #151518;
     --accent-fg: #151518;
+
+    /* Semantic Danger / Error (high-contrast on #1A1A1F Dark) */
+    --danger: #F87171;
+    --danger-fg: #1A1A1F;
   }
 
   html {
@@ -252,6 +260,22 @@
   }
 }
 
+@keyframes citationPulseAlt {
+  0% {
+    box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0.52);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(var(--accent-rgb), 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0);
+  }
+}
+
 .citation-highlight-pulse {
   animation: citationPulse 1.2s ease-out 2;
+}
+
+.citation-highlight-pulse-alt {
+  animation: citationPulseAlt 1.2s ease-out 2;
 }

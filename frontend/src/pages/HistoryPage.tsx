@@ -15,6 +15,7 @@ import { formatDateTime, LANGUAGE_LABELS } from '../utils/format';
 interface HistoryPageProps {
   onOpenMeeting: (meetingId: string, preferredRunId?: string) => Promise<void>;
   onNewMeeting: () => void;
+  onMeetingDeleted?: (meetingId: string) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
   sidebarCollapsed: boolean;
 }
@@ -22,6 +23,7 @@ interface HistoryPageProps {
 export function HistoryPage({
   onOpenMeeting,
   onNewMeeting,
+  onMeetingDeleted,
   onNotify,
   sidebarCollapsed,
 }: HistoryPageProps) {
@@ -79,6 +81,7 @@ export function HistoryPage({
       await apiClient.deleteMeeting(meetingId);
       setMeetings((prev) => prev.filter((m) => m.id !== meetingId));
       setConfirmDeleteId(null);
+      onMeetingDeleted?.(meetingId);
       onNotify('success', 'Usunięto spotkanie');
     } catch (err) {
       onNotify(
@@ -131,6 +134,7 @@ export function HistoryPage({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            aria-label="Szukaj spotkań po tytule lub nazwie pliku"
             placeholder="Szukaj po tytule lub nazwie pliku..."
             className="editorial-input w-full pl-9 pr-3 py-2 text-xs"
           />
@@ -276,7 +280,7 @@ export function HistoryPage({
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(m.id)}
-                              className="p-1.5 text-[var(--ink-muted)] hover:text-rose-600 transition cursor-pointer"
+                              className="p-1.5 text-[var(--ink-muted)] hover:text-[var(--danger)] transition cursor-pointer"
                               title="Usuń spotkanie"
                               aria-label="Usuń spotkanie"
                             >

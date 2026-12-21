@@ -12,6 +12,7 @@ export interface HalftoneDrawOptions {
 }
 
 const BLUR_OVERSCAN_PX = 10;
+const RESIZE_DEBOUNCE_MS = 120;
 const WARP_X_EXP = 1.28;
 const WARP_Y_EXP = 1.22;
 
@@ -210,13 +211,45 @@ interface HalftoneBackdropProps {
 export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropProps) {
   const sidebarCanvasRef = useRef<HTMLCanvasElement>(null);
   const blurredCanvasRef = useRef<HTMLCanvasElement>(null);
+  const sidebarWidthRef = useRef(sidebarWidthPx);
+  sidebarWidthRef.current = sidebarWidthPx;
 
   useEffect(() => {
-    const sidebarCanvas = sidebarCanvasRef.current;
     const blurredCanvas = blurredCanvasRef.current;
-    if (!sidebarCanvas || !blurredCanvas) return;
+    if (!blurredCanvas) return;
 
     let rafId = 0;
+    let resizeTimer: number | null = null;
+    let dprMql: MediaQueryList | null = null;
+
+    const syncSidebarStrip = (dpr: number, backingW: number, backingH: number) => {
+      const sw = sidebarWidthRef.current;
+      const sidebarCanvas = sidebarCanvasRef.current;
+      if (sw <= 0 || !sidebarCanvas) return;
+
+      const stripCssW = sw + BLUR_OVERSCAN_PX * 2;
+      const stripBackingW = Math.min(backingW, Math.max(1, Math.floor(stripCssW * dpr)));
+      if (sidebarCanvas.width !== stripBackingW || sidebarCanvas.height !== backingH) {
+        sidebarCanvas.width = stripBackingW;
+        sidebarCanvas.height = backingH;
+      }
+
+      const sidebarCtx = sidebarCanvas.getContext('2d');
+      if (sidebarCtx) {
+        sidebarCtx.setTransform(1, 0, 0, 1, 0, 0);
+        sidebarCtx.drawImage(
+          blurredCanvas,
+          0,
+          0,
+          stripBackingW,
+          backingH,
+          0,
+          0,
+          stripBackingW,
+          backingH,
+        );
+      }
+    };
 
     const render = () => {
       const width = window.innerWidth;
@@ -226,15 +259,15 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
       const backingW = Math.max(1, Math.floor((width + BLUR_OVERSCAN_PX * 2) * dpr));
       const backingH = Math.max(1, Math.floor((height + BLUR_OVERSCAN_PX * 2) * dpr));
 
-      // 1. Render overscanned micro-halftone pattern once for Layer 1 (sidebar)
-      if (sidebarCanvas.width !== backingW || sidebarCanvas.height !== backingH) {
-        sidebarCanvas.width = backingW;
-        sidebarCanvas.height = backingH;
+      // 1. Render overscanned micro-halftone pattern once onto Layer 2 (main workspace)
+      if (blurredCanvas.width !== backingW || blurredCanvas.height !== backingH) {
+        blurredCanvas.width = backingW;
+        blurredCanvas.height = backingH;
       }
 
-      const sidebarCtx = sidebarCanvas.getContext('2d');
-      if (sidebarCtx) {
-        sidebarCtx.setTransform(
+      const blurCtx = blurredCanvas.getContext('2d');
+      if (blurCtx) {
+        blurCtx.setTransform(
           dpr,
           0,
           0,
@@ -242,7 +275,7 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
           BLUR_OVERSCAN_PX * dpr,
           BLUR_OVERSCAN_PX * dpr,
         );
-        drawHalftonePattern(sidebarCtx, width, height, palette, {
+        drawHalftonePattern(blurCtx, width, height, palette, {
           spacing: 5.0,
           minRadius: 0.32,
           maxRadius: 1.85,
@@ -251,17 +284,8 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
         });
       }
 
-      // 2. Copy bit-for-bit identical field to Layer 2 (main workspace) for exact seam continuity
-      if (blurredCanvas.width !== backingW || blurredCanvas.height !== backingH) {
-        blurredCanvas.width = backingW;
-        blurredCanvas.height = backingH;
-      }
-
-      const blurCtx = blurredCanvas.getContext('2d');
-      if (blurCtx) {
-        blurCtx.setTransform(1, 0, 0, 1, 0, 0);
-        blurCtx.drawImage(sidebarCanvas, 0, 0);
-      }
+      // 2. Copy only the sidebar strip (when visible) to Layer 1 for exact seam continuity
+      syncSidebarStrip(dpr, backingW, backingH);
     };
 
     const scheduleRender = () => {
@@ -269,34 +293,103 @@ export function HalftoneBackdrop({ palette, sidebarWidthPx }: HalftoneBackdropPr
       rafId = window.requestAnimationFrame(render);
     };
 
+    const handleResize = () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        scheduleRender();
+      }, RESIZE_DEBOUNCE_MS);
+    };
+
+    const subscribeDpr = () => {
+      if (typeof window.matchMedia !== 'function') return;
+      if (dprMql) {
+        dprMql.removeEventListener('change', handleDprChange);
+      }
+      dprMql = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      dprMql.addEventListener('change', handleDprChange);
+    };
+
+    const handleDprChange = () => {
+      scheduleRender();
+      subscribeDpr();
+    };
+
     render();
-    window.addEventListener('resize', scheduleRender, { passive: true });
+    subscribeDpr();
+    window.addEventListener('resize', handleResize, { passive: true });
     return () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       if (rafId) window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', scheduleRender);
+      if (dprMql) dprMql.removeEventListener('change', handleDprChange);
+      window.removeEventListener('resize', handleResize);
     };
   }, [palette]);
 
+  // Populate Layer 1 strip immediately when sidebar expands from collapsed (0 -> 240)
+  useEffect(() => {
+    if (sidebarWidthPx <= 0) return;
+    const blurredCanvas = blurredCanvasRef.current;
+    const sidebarCanvas = sidebarCanvasRef.current;
+    if (!blurredCanvas || !sidebarCanvas || blurredCanvas.width === 0 || blurredCanvas.height === 0) {
+      return;
+    }
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const stripCssW = sidebarWidthPx + BLUR_OVERSCAN_PX * 2;
+    const stripBackingW = Math.min(
+      blurredCanvas.width,
+      Math.max(1, Math.floor(stripCssW * dpr)),
+    );
+    const backingH = blurredCanvas.height;
+
+    if (sidebarCanvas.width !== stripBackingW || sidebarCanvas.height !== backingH) {
+      sidebarCanvas.width = stripBackingW;
+      sidebarCanvas.height = backingH;
+    }
+
+    const sidebarCtx = sidebarCanvas.getContext('2d');
+    if (sidebarCtx) {
+      sidebarCtx.setTransform(1, 0, 0, 1, 0, 0);
+      sidebarCtx.drawImage(
+        blurredCanvas,
+        0,
+        0,
+        stripBackingW,
+        backingH,
+        0,
+        0,
+        stripBackingW,
+        backingH,
+      );
+    }
+  }, [sidebarWidthPx, palette]);
+
   return (
     <>
-      {/* Layer 1: Gently softened fine micro-halftone dots behind sidebar */}
-      <div
-        aria-hidden="true"
-        className="fixed inset-0 overflow-hidden pointer-events-none z-0"
-        style={{ backgroundColor: palette.base }}
-      >
-        <canvas
-          ref={sidebarCanvasRef}
-          className="absolute block pointer-events-none"
+      {/* Layer 1: Gently softened fine micro-halftone dots strictly sized to sidebar width */}
+      {sidebarWidthPx > 0 && (
+        <div
+          aria-hidden="true"
+          className="fixed top-0 left-0 bottom-0 overflow-hidden pointer-events-none z-0"
           style={{
-            top: `-${BLUR_OVERSCAN_PX}px`,
-            left: `-${BLUR_OVERSCAN_PX}px`,
-            width: `calc(100vw + ${BLUR_OVERSCAN_PX * 2}px)`,
-            height: `calc(100vh + ${BLUR_OVERSCAN_PX * 2}px)`,
-            filter: 'blur(0.6px)',
+            width: `${sidebarWidthPx}px`,
+            backgroundColor: palette.base,
           }}
-        />
-      </div>
+        >
+          <canvas
+            ref={sidebarCanvasRef}
+            className="absolute block pointer-events-none"
+            style={{
+              top: `-${BLUR_OVERSCAN_PX}px`,
+              left: `-${BLUR_OVERSCAN_PX}px`,
+              width: `${sidebarWidthPx + BLUR_OVERSCAN_PX * 2}px`,
+              height: `calc(100vh + ${BLUR_OVERSCAN_PX * 2}px)`,
+              filter: 'blur(0.6px)',
+            }}
+          />
+        </div>
+      )}
 
       {/* Layer 2: Dot-preserving softly blurred & lightly veiled continuous field behind main workspace */}
       <div

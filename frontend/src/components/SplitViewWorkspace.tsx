@@ -1,5 +1,7 @@
 import {
+  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -28,10 +30,11 @@ interface SplitViewWorkspaceProps {
   modelProfiles: ModelProfile[];
   savingEdits: boolean;
   sidebarCollapsed: boolean;
-  onSaveEdits: (doc: MinutesDocument) => Promise<void>;
-  onResetEdits: () => Promise<void>;
+  onSaveEdits: (doc: MinutesDocument) => Promise<boolean>;
+  onResetEdits: () => Promise<boolean>;
   onSelectExistingRun: (runId: string) => void;
   onGenerateForRole: (roleId: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -54,6 +57,7 @@ export function SplitViewWorkspace({
   onResetEdits,
   onSelectExistingRun,
   onGenerateForRole,
+  onDirtyChange,
   onNotify,
 }: SplitViewWorkspaceProps) {
   const effectiveDoc = run.edited_minutes ?? run.generated_minutes;
@@ -82,14 +86,45 @@ export function SplitViewWorkspace({
   });
   const [isDragging, setIsDragging] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
+  const splitRatioRef = useRef(splitRatio);
+  splitRatioRef.current = splitRatio;
 
-  useEffect(() => {
+  const persistSplitRatio = useCallback((value: number) => {
     try {
-      localStorage.setItem(STORAGE_KEYS.splitRatio, String(splitRatio));
+      localStorage.setItem(STORAGE_KEYS.splitRatio, String(value));
     } catch {
       // ignore storage errors
     }
-  }, [splitRatio]);
+  }, []);
+
+  const isDirty = useMemo(() => {
+    if (!editMode) return false;
+    try {
+      return JSON.stringify(draftDoc) !== JSON.stringify(effectiveDoc);
+    } catch {
+      return true;
+    }
+  }, [editMode, draftDoc, effectiveDoc]);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
 
   useEffect(() => {
     if (!isDragging) return;
@@ -123,25 +158,31 @@ export function SplitViewWorkspace({
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     setIsDragging(false);
+    persistSplitRatio(splitRatioRef.current);
   };
 
   const handleSplitterKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const step = e.shiftKey ? 5 : 2;
+    let next: number | null = null;
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      setSplitRatio((r) => clampSplitRatio(r - step));
+      next = clampSplitRatio(splitRatioRef.current - step);
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      setSplitRatio((r) => clampSplitRatio(r + step));
+      next = clampSplitRatio(splitRatioRef.current + step);
     } else if (e.key === 'Home') {
       e.preventDefault();
-      setSplitRatio(MIN_SPLIT_RATIO);
+      next = MIN_SPLIT_RATIO;
     } else if (e.key === 'End') {
       e.preventDefault();
-      setSplitRatio(MAX_SPLIT_RATIO);
+      next = MAX_SPLIT_RATIO;
     } else if (e.key === 'Enter' || e.key === '0') {
       e.preventDefault();
-      setSplitRatio(DEFAULT_SPLIT_RATIO);
+      next = DEFAULT_SPLIT_RATIO;
+    }
+    if (next !== null) {
+      setSplitRatio(next);
+      persistSplitRatio(next);
     }
   };
 
@@ -159,8 +200,10 @@ export function SplitViewWorkspace({
   };
 
   const handleSave = async () => {
-    await onSaveEdits(draftDoc);
-    setEditMode(false);
+    const ok = await onSaveEdits(draftDoc);
+    if (ok) {
+      setEditMode(false);
+    }
   };
 
   const handleCancelEdit = () => {
@@ -169,12 +212,22 @@ export function SplitViewWorkspace({
   };
 
   const handleResetToAi = async () => {
-    await onResetEdits();
-    setEditMode(false);
+    const ok = await onResetEdits();
+    if (ok) {
+      setEditMode(false);
+    }
   };
 
   const handleQuickRoleChange = (targetRoleId: string) => {
     if (targetRoleId === run.role_profile_id) return;
+    if (
+      isDirty &&
+      !window.confirm(
+        'Masz niezapisane zmiany w trybie edycji. Czy na pewno chcesz przełączyć rolę i odrzucić zmiany?',
+      )
+    ) {
+      return;
+    }
     const existing = meeting.runs.find((r) => r.role_profile_id === targetRoleId);
     if (existing) {
       onSelectExistingRun(existing.id);
@@ -298,6 +351,7 @@ export function SplitViewWorkspace({
             runId={run.id}
             activeDoc={editMode ? draftDoc : effectiveDoc}
             hasEditedVersion={hasEditedVersion}
+            hasUnsavedEdits={isDirty}
             onNotify={onNotify}
           />
         </div>
@@ -361,9 +415,12 @@ export function SplitViewWorkspace({
           onPointerMove={handleSplitterPointerMove}
           onPointerUp={handleSplitterPointerUp}
           onPointerCancel={handleSplitterPointerUp}
-          onDoubleClick={() => setSplitRatio(DEFAULT_SPLIT_RATIO)}
+          onDoubleClick={() => {
+            setSplitRatio(DEFAULT_SPLIT_RATIO);
+            persistSplitRatio(DEFAULT_SPLIT_RATIO);
+          }}
           onKeyDown={handleSplitterKeyDown}
-          className="hidden lg:flex relative z-10 w-2 -mx-1 shrink-0 items-center justify-center cursor-col-resize select-none group focus:outline-none"
+          className="hidden lg:flex relative z-10 w-2 -mx-1 shrink-0 items-center justify-center cursor-col-resize select-none touch-none group focus:outline-none"
         >
           <span
             className={`h-full transition-colors ${

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Filter, Loader2, Search, X } from 'lucide-react';
 import { apiClient } from '../api/client';
 import type { Utterance } from '../types/api';
@@ -19,7 +19,7 @@ interface TranscriptPaneProps {
   onNotify?: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
-export function TranscriptPane({
+export const TranscriptPane = memo(function TranscriptPane({
   meetingId,
   meetingTitle,
   utterances,
@@ -33,6 +33,7 @@ export function TranscriptPane({
   const [speakerFilter, setSpeakerFilter] = useState<string>('ALL');
   const [exportingFormat, setExportingFormat] = useState<'txt' | 'vtt' | null>(null);
   const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const lastHandledTriggerRef = useRef<number>(highlightTrigger);
 
   const handleExportTranscript = async (format: 'txt' | 'vtt') => {
     if (!meetingId || exportingFormat !== null) return;
@@ -103,23 +104,39 @@ export function TranscriptPane({
     });
   }, [utterances, searchQuery, speakerFilter]);
 
-  // Auto-scroll to the first highlighted utterance when citation is clicked
+  // Reset search/filter and auto-scroll ONLY when highlightTrigger explicitly increments
+  // from clicking a citation chip in MinutesPane (never on local search/filter/utterance click).
   useEffect(() => {
-    if (highlightedCodes.length === 0) return;
+    if (highlightTrigger === 0 || highlightTrigger === lastHandledTriggerRef.current) {
+      return;
+    }
+    if (highlightedCodes.length === 0) {
+      lastHandledTriggerRef.current = highlightTrigger;
+      return;
+    }
 
     const firstCode = highlightedCodes[0];
     const isVisible = filteredUtterances.some((u) => u.utterance_code === firstCode);
     if (!isVisible && (searchQuery || speakerFilter !== 'ALL')) {
       setSearchQuery('');
       setSpeakerFilter('ALL');
+      // Keep lastHandledTriggerRef untouched so we scroll into view once filters clear
       return;
     }
 
+    lastHandledTriggerRef.current = highlightTrigger;
     const targetEl = itemRefs.current.get(firstCode);
     if (targetEl) {
       targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [highlightedCodes, highlightTrigger, filteredUtterances, searchQuery, speakerFilter]);
+
+  const pulseClass =
+    highlightTrigger > 0
+      ? highlightTrigger % 2 === 1
+        ? 'citation-highlight-pulse'
+        : 'citation-highlight-pulse-alt'
+      : 'citation-highlight-pulse';
 
   return (
     <div className="flex flex-col h-full bg-[var(--surface-subtle)]">
@@ -190,6 +207,7 @@ export function TranscriptPane({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Szukaj w transkrypcji lub po mówcy..."
+              aria-label="Szukaj w transkrypcji lub po mówcy"
               className="editorial-input w-full pl-8 pr-7 py-1.5 text-xs"
             />
             {searchQuery && (
@@ -244,6 +262,8 @@ export function TranscriptPane({
               <div
                 key={u.utterance_code}
                 data-utterance-code={u.utterance_code}
+                role={onSelectUtteranceCode ? 'button' : undefined}
+                tabIndex={onSelectUtteranceCode ? 0 : undefined}
                 ref={(el) => {
                   if (el) {
                     itemRefs.current.set(u.utterance_code, el);
@@ -252,9 +272,18 @@ export function TranscriptPane({
                   }
                 }}
                 onClick={() => onSelectUtteranceCode?.(u.utterance_code)}
-                className={`rounded-[4px] border p-3 transition-all duration-150 cursor-pointer ${
+                onKeyDown={(e) => {
+                  if (!onSelectUtteranceCode) return;
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectUtteranceCode(u.utterance_code);
+                  }
+                }}
+                className={`rounded-[4px] border p-3 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                  onSelectUtteranceCode ? 'cursor-pointer' : ''
+                } ${
                   isHighlighted
-                    ? 'citation-highlight-pulse'
+                    ? pulseClass
                     : 'border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)]/40'
                 }`}
                 style={
@@ -306,7 +335,7 @@ export function TranscriptPane({
       </div>
     </div>
   );
-}
+});
 
 function highlightSearchMatch(text: string, query: string) {
   const q = query.trim();

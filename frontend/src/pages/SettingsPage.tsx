@@ -99,6 +99,7 @@ interface SettingsPageProps {
   onSelectLightPalette: (id: LightPaletteId) => void;
   onSelectDarkPalette: (id: DarkPaletteId) => void;
   health: HealthResponse | null;
+  backendReachable: boolean;
   modelsConfig: ModelsConfigResponse | null;
   healthLoading: boolean;
   onRefreshHealth: () => void;
@@ -110,9 +111,14 @@ interface SettingsPageProps {
   onSelectHardwareOverride: (override: HardwareOverride) => void;
   defaultAsrProfile: ASRProfileId;
   onSelectDefaultAsrProfile: (profile: ASRProfileId) => void;
+  initialAsrStatus?: ASRStatusResponse | null;
+  onAsrStatusChange?: (status: ASRStatusResponse | null) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
   sidebarCollapsed: boolean;
 }
+
+const MAX_ASR_POLL_ERRORS = 5;
+const ASR_POLL_BASE_MS = 2000;
 
 export function SettingsPage({
   darkMode,
@@ -122,6 +128,7 @@ export function SettingsPage({
   onSelectLightPalette,
   onSelectDarkPalette,
   health,
+  backendReachable,
   modelsConfig,
   healthLoading,
   onRefreshHealth,
@@ -133,17 +140,22 @@ export function SettingsPage({
   onSelectHardwareOverride,
   defaultAsrProfile,
   onSelectDefaultAsrProfile,
+  initialAsrStatus,
+  onAsrStatusChange,
   onNotify,
   sidebarCollapsed,
 }: SettingsPageProps) {
   const installedList = health?.installed_models ?? modelsConfig?.installed_models ?? [];
   const installedSet = new Set(installedList);
-  const ollamaOnline = Boolean(health?.ollama_reachable);
+  const ollamaOnline = backendReachable && Boolean(health?.ollama_reachable);
 
-  const [asrStatus, setAsrStatus] = useState<ASRStatusResponse | null>(null);
+  const [asrStatus, setAsrStatus] = useState<ASRStatusResponse | null>(initialAsrStatus ?? null);
   const [asrLoading, setAsrLoading] = useState(false);
   const [requestingDownload, setRequestingDownload] = useState<ASRProfileId | null>(null);
-  const prevDownloadingRef = useRef<ASRProfileId | null>(null);
+  const [asrPollStopped, setAsrPollStopped] = useState(false);
+  const prevDownloadingRef = useRef<ASRProfileId | null>(
+    initialAsrStatus?.downloading_profile ?? null,
+  );
   const hwRequestedRef = useRef(false);
 
   useEffect(() => {
@@ -154,13 +166,17 @@ export function SettingsPage({
   }, [hardwareStatus, hardwareLoading, onLoadHardware]);
 
   const refreshAsrStatus = useCallback(
-    async (silent = false) => {
-      if (!silent) setAsrLoading(true);
+    async (silent = false): Promise<boolean> => {
+      if (!silent) {
+        setAsrLoading(true);
+        setAsrPollStopped(false);
+      }
       try {
         const status = await apiClient.getAsrStatus();
         const prevDownloading = prevDownloadingRef.current;
         prevDownloadingRef.current = status.downloading_profile;
         setAsrStatus(status);
+        onAsrStatusChange?.(status);
 
         if (prevDownloading && status.downloading_profile === null) {
           if (status.download_error) {
@@ -180,27 +196,60 @@ export function SettingsPage({
             }
           }
         }
+        return true;
       } catch {
         setAsrStatus((prev) => prev ?? null);
+        return false;
       } finally {
         if (!silent) setAsrLoading(false);
       }
     },
-    [onNotify],
+    [onNotify, onAsrStatusChange],
   );
 
   useEffect(() => {
     void refreshAsrStatus();
   }, [refreshAsrStatus]);
 
-  // Poll cleanly only while a Whisper model download is in progress
+  // Poll with exponential backoff while a Whisper model download is in progress;
+  // stop cleanly after repeated consecutive network errors.
   useEffect(() => {
-    if (!asrStatus?.downloading_profile) return;
-    const timer = window.setInterval(() => {
-      void refreshAsrStatus(true);
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [asrStatus?.downloading_profile, refreshAsrStatus]);
+    if (!asrStatus?.downloading_profile || asrPollStopped) return;
+    let cancelled = false;
+    let timerId: number | null = null;
+    let consecutiveErrors = 0;
+
+    const scheduleNext = (delayMs: number) => {
+      timerId = window.setTimeout(async () => {
+        if (cancelled) return;
+        const ok = await refreshAsrStatus(true);
+        if (cancelled) return;
+        if (ok) {
+          consecutiveErrors = 0;
+          scheduleNext(ASR_POLL_BASE_MS);
+        } else {
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= MAX_ASR_POLL_ERRORS) {
+            setAsrPollStopped(true);
+            onNotify(
+              'error',
+              'Utracono połączenie podczas sprawdzania pobierania modelu Whisper',
+              'Kliknij „Odśwież”, aby sprawdzić status ponownie.',
+            );
+            return;
+          }
+          const backoffMs = Math.min(30000, ASR_POLL_BASE_MS * Math.pow(2, consecutiveErrors));
+          scheduleNext(backoffMs);
+        }
+      }, delayMs);
+    };
+
+    scheduleNext(ASR_POLL_BASE_MS);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [asrStatus?.downloading_profile, asrPollStopped, refreshAsrStatus, onNotify]);
 
   const handleDownloadAsrModel = async (profile: ASRProfileId) => {
     setRequestingDownload(profile);
@@ -525,7 +574,11 @@ export function SettingsPage({
                 Status połączenia
               </p>
               <p className="mt-1 text-sm font-semibold text-[var(--ink)]">
-                {ollamaOnline ? 'Połączono' : 'Niedostępna'}
+                {!backendReachable
+                  ? 'Backend niedostępny'
+                  : ollamaOnline
+                    ? 'Połączono'
+                    : 'Ollama niedostępna'}
               </p>
             </div>
 
@@ -612,9 +665,11 @@ export function SettingsPage({
             </h4>
             {installedList.length === 0 ? (
               <p className="rounded-[4px] border border-dashed border-[var(--border-strong)] px-3.5 py-3 text-xs text-[var(--ink-muted)]">
-                {ollamaOnline
-                  ? 'Brak wykrytych modeli lokalnych. Pobierz model poleceniem ollama pull.'
-                  : 'Nie wykryto uruchomionej usługi Ollama pod adresem 127.0.0.1:11434.'}
+                {!backendReachable
+                  ? 'Nie można połączyć się z lokalnym backendem BriefLocal API. Uruchom serwer aplikacji i kliknij „Odśwież”.'
+                  : ollamaOnline
+                    ? 'Brak wykrytych modeli lokalnych. Pobierz model poleceniem ollama pull.'
+                    : 'Nie wykryto uruchomionej usługi Ollama pod adresem 127.0.0.1:11434.'}
               </p>
             ) : (
               <div className="flex flex-wrap gap-1.5">
@@ -729,7 +784,13 @@ export function SettingsPage({
           </div>
 
           {asrStatus?.download_error && (
-            <div className="rounded-[4px] border border-rose-600/40 bg-rose-500/5 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300">
+            <div
+              className="rounded-[4px] border bg-rose-500/5 px-3.5 py-2.5 text-xs"
+              style={{
+                borderColor: 'color-mix(in srgb, var(--danger) 45%, transparent)',
+                color: 'var(--danger)',
+              }}
+            >
               <span className="font-semibold">Błąd pobierania modelu: </span>
               <span className="font-mono break-words">{asrStatus.download_error}</span>
             </div>
@@ -810,7 +871,8 @@ export function SettingsPage({
                               disabled={
                                 isDownloading ||
                                 anotherDownloading ||
-                                asrStatus?.available === false
+                                asrStatus === null ||
+                                asrStatus.available === false
                               }
                               className="btn-editorial-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium cursor-pointer"
                             >
@@ -896,7 +958,8 @@ function PaletteCard({ palette, selected, activeNow, onSelect }: PaletteCardProp
     <button
       type="button"
       onClick={onSelect}
-      className="group text-left rounded-[4px] border bg-[var(--surface)] overflow-hidden transition cursor-pointer focus:outline-none"
+      aria-pressed={activeNow}
+      className="group text-left rounded-[4px] border bg-[var(--surface)] overflow-hidden transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)]"
       style={{
         borderColor: activeNow
           ? 'var(--accent)'

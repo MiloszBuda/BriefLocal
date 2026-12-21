@@ -2,6 +2,7 @@ import {
   BookOpen,
   FileText,
   History,
+  Loader2,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -19,6 +20,8 @@ interface SidebarProps {
   onNewMeeting: () => void;
   hasActiveMeeting: boolean;
   activeMeetingTitle?: string;
+  hasRunningJob?: boolean;
+  runningJobTitle?: string;
   darkMode: boolean;
   onToggleDarkMode: () => void;
   collapsed: boolean;
@@ -31,6 +34,8 @@ export function Sidebar({
   onNewMeeting,
   hasActiveMeeting,
   activeMeetingTitle,
+  hasRunningJob = false,
+  runningJobTitle,
   darkMode,
   onToggleDarkMode,
   collapsed,
@@ -56,8 +61,8 @@ export function Sidebar({
     );
   }
 
-  const isNewMeetingActive = activeTab === 'workspace' && !hasActiveMeeting;
-  const isActiveMeetingOpen = activeTab === 'workspace' && hasActiveMeeting;
+  const isNewMeetingActive = activeTab === 'workspace' && !hasActiveMeeting && !hasRunningJob;
+  const isActiveMeetingOpen = activeTab === 'workspace' && hasActiveMeeting && !hasRunningJob;
 
   return (
     <aside className="relative z-10 w-60 shrink-0 h-screen sidebar-surface flex flex-col justify-between select-none">
@@ -114,8 +119,28 @@ export function Sidebar({
             <span className="truncate">Nowe spotkanie</span>
           </button>
 
+          {/* Running background job entry */}
+          {hasRunningJob && (
+            <button
+              type="button"
+              onClick={() => onSelectTab('workspace')}
+              title={runningJobTitle ? `Przetwarzanie: ${runningJobTitle}` : 'Przetwarzanie w toku'}
+              className={`w-full flex items-center gap-2.5 pl-5 pr-3 py-2 text-xs rounded-[4px] cursor-pointer ${
+                activeTab === 'workspace'
+                  ? 'sidebar-pill-active text-[var(--ink)] font-semibold'
+                  : 'sidebar-pill text-[var(--ink)] font-medium'
+              }`}
+            >
+              <Loader2
+                className="h-3.5 w-3.5 shrink-0 animate-spin"
+                style={{ color: 'var(--accent)' }}
+              />
+              <span className="truncate">{runningJobTitle || 'Przetwarzanie...'}</span>
+            </button>
+          )}
+
           {/* Active meeting quick entry when open */}
-          {hasActiveMeeting && activeMeetingTitle && (
+          {!hasRunningJob && hasActiveMeeting && activeMeetingTitle && (
             <button
               type="button"
               onClick={() => onSelectTab('workspace')}

@@ -14,30 +14,71 @@ import {
 } from 'lucide-react';
 import type {
   ASRProfileId,
+  ASRStatusResponse,
   AdhocGlossaryEntry,
   GenerateMinutesRequest,
   ModelProfile,
   OutputLanguage,
   RoleProfile,
+  SpeedMode,
 } from '../types/api';
 import { getShortModelLabel } from '../utils/format';
+
+export type { SpeedMode };
 
 export const ASR_PROFILE_STORAGE_KEY = 'brieflocal-asr-profile';
 export const SPEED_MODE_STORAGE_KEY = 'brieflocal-speed-mode';
 
-export type SpeedMode = 'fast' | 'accurate';
+export function normalizeSpeedMode(
+  value: string | null | undefined,
+  fallback: SpeedMode = 'fast',
+): SpeedMode {
+  if (value === 'fast') return 'fast';
+  if (value === 'thorough' || value === 'accurate') return 'thorough';
+  return fallback;
+}
 
-export function getStoredSpeedMode(): SpeedMode {
+export function getSpeedModeConfig(mode: SpeedMode) {
+  if (mode === 'thorough') {
+    return {
+      fastSynthesis: true,
+      enableLlmScoring: true,
+      enableLlmVerification: true,
+      strictVerification: false,
+      selectiveLlmVerification: true,
+    };
+  }
+  return {
+    fastSynthesis: true,
+    enableLlmScoring: false,
+    enableLlmVerification: false,
+    strictVerification: false,
+    selectiveLlmVerification: true,
+  };
+}
+
+export function hasStoredSpeedModePreference(): boolean {
   try {
     const saved = localStorage.getItem(SPEED_MODE_STORAGE_KEY);
-    if (saved === 'fast' || saved === 'accurate') {
-      return saved;
+    return saved === 'fast' || saved === 'thorough' || saved === 'accurate';
+  } catch {
+    return false;
+  }
+}
+
+export function getStoredSpeedMode(recommendedMode: SpeedMode = 'fast'): SpeedMode {
+  try {
+    const saved = localStorage.getItem(SPEED_MODE_STORAGE_KEY);
+    if (saved) {
+      return normalizeSpeedMode(saved, recommendedMode);
     }
   } catch {
     // ignore storage errors
   }
-  return 'fast';
+  return recommendedMode;
 }
+
+const TEXT_DOC_EXTENSIONS = new Set(['txt', 'vtt', 'srt', 'docx']);
 
 const AUDIO_VIDEO_EXTENSIONS = new Set([
   'mp3',
@@ -49,14 +90,69 @@ const AUDIO_VIDEO_EXTENSIONS = new Set([
   'flac',
 ]);
 
+const MAX_TEXT_FILE_BYTES = 25 * 1024 * 1024; // 25 MB
+const MAX_AUDIO_FILE_BYTES = 1024 * 1024 * 1024; // 1 GB
+
 const ACCEPTED_FILE_EXTENSIONS =
   '.txt,.vtt,.srt,.docx,.mp3,.wav,.m4a,.mp4,.webm,.ogg,.flac';
 
-export function isAudioFile(file: File | null): boolean {
+export function isAudioFile(file: Pick<File, 'name' | 'type'> | null): boolean {
   if (!file) return false;
-  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  const parts = file.name.split('.');
+  const ext = parts.length > 1 ? parts[parts.length - 1].toLowerCase() : '';
   if (AUDIO_VIDEO_EXTENSIONS.has(ext)) return true;
+  if (TEXT_DOC_EXTENSIONS.has(ext)) return false;
   return file.type.startsWith('audio/') || file.type.startsWith('video/');
+}
+
+export interface FileValidationResult {
+  valid: boolean;
+  isAudio: boolean;
+  error?: string;
+}
+
+export function validateUploadFile(
+  file: Pick<File, 'name' | 'size' | 'type'>,
+): FileValidationResult {
+  const parts = file.name.trim().split('.');
+  const ext = parts.length > 1 ? parts[parts.length - 1].toLowerCase() : '';
+  const audio = AUDIO_VIDEO_EXTENSIONS.has(ext);
+  const textDoc = TEXT_DOC_EXTENSIONS.has(ext);
+
+  if (!audio && !textDoc) {
+    return {
+      valid: false,
+      isAudio: false,
+      error:
+        'Nieobsługiwany format pliku. Dozwolone: .txt, .vtt, .srt, .docx, .mp3, .wav, .m4a, .mp4, .webm, .ogg, .flac.',
+    };
+  }
+
+  if (!Number.isFinite(file.size) || file.size <= 0) {
+    return {
+      valid: false,
+      isAudio: audio,
+      error: 'Wybrany plik jest pusty (0 B). Wybierz plik z zawartością.',
+    };
+  }
+
+  if (audio && file.size > MAX_AUDIO_FILE_BYTES) {
+    return {
+      valid: false,
+      isAudio: true,
+      error: 'Plik audio/wideo przekracza maksymalny rozmiar 1 GB.',
+    };
+  }
+
+  if (textDoc && file.size > MAX_TEXT_FILE_BYTES) {
+    return {
+      valid: false,
+      isAudio: false,
+      error: 'Plik transkrypcji przekracza maksymalny rozmiar 25 MB.',
+    };
+  }
+
+  return { valid: true, isAudio: audio };
 }
 
 export function getStoredAsrProfile(): ASRProfileId {
@@ -175,27 +271,37 @@ export interface UploadAndGenerateData {
 interface UploadPanelProps {
   roles: RoleProfile[];
   modelProfiles: ModelProfile[];
+  backendReachable?: boolean;
   ollamaReachable: boolean;
   submitting: boolean;
   sidebarCollapsed: boolean;
   defaultAsrProfile?: ASRProfileId;
+  recommendedSpeedMode?: SpeedMode;
+  asrStatus?: ASRStatusResponse | null;
   onOpenSettings: () => void;
+  onNotify?: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
   onSubmit: (data: UploadAndGenerateData) => void;
 }
 
 export function UploadPanel({
   roles,
   modelProfiles,
+  backendReachable = true,
   ollamaReachable,
   submitting,
   sidebarCollapsed,
   defaultAsrProfile,
+  recommendedSpeedMode,
+  asrStatus,
   onOpenSettings,
+  onNotify,
   onSubmit,
 }: UploadPanelProps) {
   const resolvedDefaultAsr = defaultAsrProfile ?? getStoredAsrProfile();
+  const resolvedRecommendedSpeed: SpeedMode = recommendedSpeedMode ?? 'fast';
   const [inputMode, setInputMode] = useState<'file' | 'paste'>('file');
   const [file, setFile] = useState<File | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [title, setTitle] = useState('');
   const [dragActive, setDragActive] = useState(false);
@@ -204,21 +310,51 @@ export function UploadPanel({
   const [modelProfile, setModelProfile] = useState<string>('fast_4gb');
 
   // Options popup state
-  const [initialSpeedMode] = useState<SpeedMode>(() => getStoredSpeedMode());
+  const [initialSpeedMode] = useState<SpeedMode>(() =>
+    getStoredSpeedMode(resolvedRecommendedSpeed),
+  );
+  const initialSpeedCfg = getSpeedModeConfig(initialSpeedMode);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>('auto');
   const [asrProfile, setAsrProfile] = useState<ASRProfileId>(resolvedDefaultAsr);
-  const [fastSynthesis, setFastSynthesis] = useState(true);
-  const [selectiveLlmVerification, setSelectiveLlmVerification] = useState(true);
+  const [fastSynthesis, setFastSynthesis] = useState(initialSpeedCfg.fastSynthesis);
+  const [selectiveLlmVerification, setSelectiveLlmVerification] = useState(
+    initialSpeedCfg.selectiveLlmVerification,
+  );
   const [enableDeepScan, setEnableDeepScan] = useState(false);
   const [enableLlmVerification, setEnableLlmVerification] = useState(
-    initialSpeedMode === 'accurate',
+    initialSpeedCfg.enableLlmVerification,
   );
-  const [strictVerification, setStrictVerification] = useState(false);
+  const [strictVerification, setStrictVerification] = useState(initialSpeedCfg.strictVerification);
 
   useEffect(() => {
     setAsrProfile(resolvedDefaultAsr);
   }, [resolvedDefaultAsr]);
+
+  // Apply hardware-recommended speed mode when user has not explicitly picked one
+  const userTouchedSpeedRef = useRef<boolean>(hasStoredSpeedModePreference());
+  useEffect(() => {
+    if (!recommendedSpeedMode || userTouchedSpeedRef.current) return;
+    const cfg = getSpeedModeConfig(recommendedSpeedMode);
+    setFastSynthesis(cfg.fastSynthesis);
+    setEnableLlmScoring(cfg.enableLlmScoring);
+    setEnableLlmVerification(cfg.enableLlmVerification);
+    setStrictVerification(cfg.strictVerification);
+    setSelectiveLlmVerification(cfg.selectiveLlmVerification);
+  }, [recommendedSpeedMode]);
+
+  // Close Options modal on Escape key
+  useEffect(() => {
+    if (!optionsOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOptionsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [optionsOpen]);
 
   // Ad-hoc glossary inside options popup
   const [showGlossary, setShowGlossary] = useState(false);
@@ -228,9 +364,7 @@ export function UploadPanel({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [isBaseline, setIsBaseline] = useState(false);
   const [enableEmbeddings, setEnableEmbeddings] = useState(true);
-  const [enableLlmScoring, setEnableLlmScoring] = useState(
-    initialSpeedMode === 'accurate',
-  );
+  const [enableLlmScoring, setEnableLlmScoring] = useState(initialSpeedCfg.enableLlmScoring);
   const [forceReextract, setForceReextract] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -238,6 +372,16 @@ export function UploadPanel({
   const profiles = modelProfiles.length > 0 ? modelProfiles : FALLBACK_MODEL_PROFILES;
   const effectiveRoleId = roleId || roles[0]?.id || 'preset-pm';
   const selectedIsAudio = inputMode === 'file' && isAudioFile(file);
+
+  const selectedAsrInfo = useMemo(
+    () => asrStatus?.profiles.find((p) => p.id === asrProfile) ?? null,
+    [asrStatus, asrProfile],
+  );
+  const showMissingWhisperWarning =
+    selectedIsAudio &&
+    asrStatus !== null &&
+    asrStatus !== undefined &&
+    (!asrStatus.available || (selectedAsrInfo !== null && !selectedAsrInfo.downloaded));
 
   const activePreset = useMemo<SpeedMode | null>(() => {
     if (
@@ -255,7 +399,7 @@ export function UploadPanel({
       enableLlmVerification &&
       selectiveLlmVerification
     ) {
-      return 'accurate';
+      return 'thorough';
     }
     return null;
   }, [
@@ -267,30 +411,29 @@ export function UploadPanel({
   ]);
 
   const applySpeedMode = (mode: SpeedMode) => {
+    userTouchedSpeedRef.current = true;
     try {
       localStorage.setItem(SPEED_MODE_STORAGE_KEY, mode);
     } catch {
       // ignore storage errors
     }
+    const cfg = getSpeedModeConfig(mode);
+    setFastSynthesis(cfg.fastSynthesis);
+    setEnableLlmScoring(cfg.enableLlmScoring);
+    setEnableLlmVerification(cfg.enableLlmVerification);
     if (mode === 'fast') {
-      setFastSynthesis(true);
-      setEnableLlmScoring(false);
-      setEnableLlmVerification(false);
-      setStrictVerification(false);
-      setSelectiveLlmVerification(true);
-    } else {
-      setFastSynthesis(true);
-      setEnableLlmScoring(true);
-      setEnableLlmVerification(true);
-      setSelectiveLlmVerification(true);
+      setStrictVerification(cfg.strictVerification);
     }
+    setSelectiveLlmVerification(cfg.selectiveLlmVerification);
   };
 
   const activeOptionsCount = useMemo(() => {
     let count = 0;
     if (outputLanguage !== 'auto') count++;
     if (asrProfile !== resolvedDefaultAsr) count++;
-    if (activePreset === 'accurate') {
+    if (activePreset === 'thorough' && resolvedRecommendedSpeed !== 'thorough') {
+      count++;
+    } else if (activePreset === 'fast' && resolvedRecommendedSpeed !== 'fast') {
       count++;
     } else if (activePreset === null) {
       if (!fastSynthesis) count++;
@@ -310,6 +453,7 @@ export function UploadPanel({
     outputLanguage,
     asrProfile,
     resolvedDefaultAsr,
+    resolvedRecommendedSpeed,
     activePreset,
     fastSynthesis,
     enableLlmScoring,
@@ -325,6 +469,13 @@ export function UploadPanel({
 
   const handleFileSelect = (picked: File | null) => {
     if (!picked) return;
+    const check = validateUploadFile(picked);
+    if (!check.valid) {
+      setFileError(check.error ?? 'Nieprawidłowy plik.');
+      onNotify?.('error', 'Nieprawidłowy plik', check.error);
+      return;
+    }
+    setFileError(null);
     setFile(picked);
     if (!title.trim()) {
       const stripped = picked.name.replace(
@@ -425,8 +576,27 @@ export function UploadPanel({
         </button>
       </div>
 
-      {/* Discreet Offline Notice (only when Ollama unreachable) */}
-      {!ollamaReachable && (
+      {/* Discreet Offline Notice (distinguishes Backend unreachable vs Ollama 11434 unreachable) */}
+      {!backendReachable ? (
+        <div
+          className="mb-5 editorial-card border-l-2 px-4 py-3 flex items-center justify-between gap-4"
+          style={{ borderLeftColor: 'var(--danger)' }}
+        >
+          <div className="flex items-center gap-2.5 text-xs text-[var(--ink)] min-w-0">
+            <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: 'var(--danger)' }} />
+            <span className="truncate">
+              Lokalny serwer aplikacji BriefLocal (backend) nie odpowiada. Sprawdź, czy serwer jest uruchomiony.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="btn-editorial-secondary px-2.5 py-1 text-xs font-medium shrink-0 cursor-pointer"
+          >
+            Ustawienia
+          </button>
+        </div>
+      ) : !ollamaReachable ? (
         <div className="mb-5 editorial-card border-l-2 border-l-amber-600 px-4 py-3 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5 text-xs text-[var(--ink)] min-w-0">
             <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
@@ -442,7 +612,7 @@ export function UploadPanel({
             Ustawienia
           </button>
         </div>
-      )}
+      ) : null}
 
       {/* Single Opaque Matte Composer Panel */}
       <form onSubmit={handleSubmit} className="editorial-card">
@@ -495,60 +665,103 @@ export function UploadPanel({
             </div>
 
             {inputMode === 'file' ? (
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragActive(true);
-                }}
-                onDragLeave={() => setDragActive(false)}
-                onDrop={handleDrop}
-                onClick={() => fileInputRef.current?.click()}
-                className="flex flex-col items-center justify-center rounded-[4px] border border-dashed px-6 py-14 min-h-[260px] text-center transition cursor-pointer"
-                style={{
-                  borderColor: dragActive
-                    ? 'var(--accent)'
-                    : file
-                      ? 'var(--ink)'
-                      : 'var(--border-strong)',
-                  backgroundColor: dragActive
-                    ? 'rgba(var(--accent-rgb), 0.05)'
-                    : 'var(--surface-subtle)',
-                }}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept={ACCEPTED_FILE_EXTENSIONS}
-                  onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
-                  className="hidden"
-                />
-                {selectedIsAudio ? (
-                  <FileAudio className="h-5 w-5 text-[var(--ink-secondary)] mb-3" />
-                ) : (
-                  <Upload className="h-5 w-5 text-[var(--ink-secondary)] mb-3" />
-                )}
-                {file ? (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-center gap-2 flex-wrap">
-                      <p className="text-sm font-semibold text-[var(--ink)]">{file.name}</p>
-                      {selectedIsAudio && (
-                        <span className="rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
-                          Audio · {getAsrShortLabel(asrProfile)}
-                        </span>
-                      )}
+              <div className="space-y-2.5">
+                <div
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Wybierz lub upuść plik transkrypcji albo nagrania audio/wideo"
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragActive(true);
+                  }}
+                  onDragLeave={() => setDragActive(false)}
+                  onDrop={handleDrop}
+                  onClick={() => fileInputRef.current?.click()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                  className="flex flex-col items-center justify-center rounded-[4px] border border-dashed px-6 py-14 min-h-[260px] text-center transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                  style={{
+                    borderColor: dragActive
+                      ? 'var(--accent)'
+                      : fileError
+                        ? 'var(--danger)'
+                        : file
+                          ? 'var(--ink)'
+                          : 'var(--border-strong)',
+                    backgroundColor: dragActive
+                      ? 'rgba(var(--accent-rgb), 0.05)'
+                      : 'var(--surface-subtle)',
+                  }}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept={ACCEPTED_FILE_EXTENSIONS}
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0] ?? null;
+                      e.target.value = '';
+                      handleFileSelect(picked);
+                    }}
+                    className="hidden"
+                  />
+                  {selectedIsAudio ? (
+                    <FileAudio className="h-5 w-5 text-[var(--ink-secondary)] mb-3" />
+                  ) : (
+                    <Upload className="h-5 w-5 text-[var(--ink-secondary)] mb-3" />
+                  )}
+                  {file ? (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-center gap-2 flex-wrap">
+                        <p className="text-sm font-semibold text-[var(--ink)]">{file.name}</p>
+                        {selectedIsAudio && (
+                          <span className="rounded-[4px] border border-[var(--border-strong)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                            Audio · {getAsrShortLabel(asrProfile)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[var(--ink-muted)]">
+                        {formatFileSize(file.size)} · Kliknij lub upuść inny plik, aby zmienić
+                      </p>
                     </div>
-                    <p className="text-xs text-[var(--ink-muted)]">
-                      {formatFileSize(file.size)} · Kliknij lub upuść inny plik, aby zmienić
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    <p className="text-sm font-medium text-[var(--ink)]">
-                      Upuść plik transkrypcji lub nagrania audio/wideo, albo kliknij, aby wybrać
-                    </p>
-                    <p className="font-mono text-[11px] text-[var(--ink-muted)]">
-                      .txt · .vtt · .srt · .docx · .mp3 · .wav · .m4a · .mp4 · .webm · .ogg · .flac
-                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <p className="text-sm font-medium text-[var(--ink)]">
+                        Upuść plik transkrypcji lub nagrania audio/wideo, albo kliknij, aby wybrać
+                      </p>
+                      <p className="font-mono text-[11px] text-[var(--ink-muted)]">
+                        .txt · .vtt · .srt · .docx · .mp3 · .wav · .m4a · .mp4 · .webm · .ogg · .flac
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {fileError && (
+                  <p className="text-xs font-medium" style={{ color: 'var(--danger)' }}>
+                    {fileError}
+                  </p>
+                )}
+
+                {showMissingWhisperWarning && (
+                  <div className="rounded-[4px] border border-amber-600/40 bg-amber-500/10 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200 min-w-0">
+                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        {asrStatus && !asrStatus.available
+                          ? 'Silnik transkrypcji Whisper (faster-whisper) nie jest dostępny na tym urządzeniu.'
+                          : `Wybrany model ${getAsrShortLabel(asrProfile)} nie jest jeszcze pobrany lokalnie. Pobierz go w Ustawieniach przed transkrypcją offline.`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onOpenSettings}
+                      className="btn-editorial-secondary px-2.5 py-1 text-xs font-medium shrink-0 cursor-pointer"
+                    >
+                      Ustawienia
+                    </button>
                   </div>
                 )}
               </div>
@@ -686,13 +899,13 @@ export function UploadPanel({
                       {
                         id: 'fast',
                         label: 'Szybki',
-                        badge: 'domyślny',
+                        badge: resolvedRecommendedSpeed === 'fast' ? 'zalecany' : null,
                         subtitle: 'Zalecany dla CPU / 4–8 GB VRAM',
                       },
                       {
-                        id: 'accurate',
+                        id: 'thorough',
                         label: 'Dokładny',
-                        badge: null,
+                        badge: resolvedRecommendedSpeed === 'thorough' ? 'zalecany' : null,
                         subtitle: 'Scoring LLM i selektywna weryfikacja faktów',
                       },
                     ] as const
@@ -898,7 +1111,7 @@ export function UploadPanel({
                             type="button"
                             onClick={() => removeGlossaryRow(idx)}
                             aria-label="Usuń termin"
-                            className="col-span-1 flex items-center justify-center p-1 text-[var(--ink-muted)] hover:text-rose-600 cursor-pointer"
+                            className="col-span-1 flex items-center justify-center p-1 text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>

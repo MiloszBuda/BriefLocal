@@ -18,6 +18,7 @@ export type OutputLanguage = 'auto' | 'pl' | 'en';
 export type DetailLevel = 'low' | 'medium' | 'high';
 export type InclusionReason = 'global_quota' | 'role_quota' | 'both' | 'manual';
 export type GenerationMode = 'pipeline' | 'baseline';
+export type SpeedMode = 'fast' | 'thorough';
 
 export interface HealthResponse {
   status: string;
@@ -163,13 +164,18 @@ export interface GenerateJobResponse {
   job_id: string;
 }
 
+export interface CancelJobResponse {
+  job_id: string;
+  status: string;
+}
+
 export interface ProgressEvent {
   stage: string;
   message: string;
   current: number;
   total: number;
   percent: number;
-  status: 'running' | 'completed' | 'failed';
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
   run_id?: string | null;
   meeting_id?: string | null;
   error?: string | null;
@@ -225,7 +231,7 @@ export interface HardwareTuning {
   embed_num_gpu: number | null;
   chat_num_thread: number | null;
   recommended_model_profile: string;
-  recommended_speed_mode: 'fast' | 'thorough';
+  recommended_speed_mode: SpeedMode;
   recommended_asr_profile: ASRProfileId;
 }
 

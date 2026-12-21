@@ -26,7 +26,7 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
 
         const leftColor =
           toast.type === 'error'
-            ? '#B91C1C'
+            ? 'var(--danger)'
             : toast.type === 'success'
               ? 'var(--ink)'
               : 'var(--accent)';

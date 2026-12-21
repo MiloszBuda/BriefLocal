@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, Loader2, X } from 'lucide-react';
+import { ArrowLeftRight, Calendar, Loader2, User, X } from 'lucide-react';
 import { apiClient } from '../api/client';
 import type {
+  ActionItem,
   BulletItem,
   MeetingDetail,
   MinutesDocument,
@@ -46,6 +47,18 @@ export function RoleCompareModal({
     const missingRole = roles.find((r) => !existingRoleIds.has(r.id)) ?? roles[0];
     setQuickRoleId(missingRole?.id ?? '');
   }, [open, meeting.runs, currentRunId, roles]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open || !runAId || !runBId || runAId === runBId) {
@@ -225,7 +238,10 @@ export function RoleCompareModal({
               <p className="text-xs">Ładowanie porównania...</p>
             </div>
           ) : error ? (
-            <div className="editorial-card border-l-2 border-l-rose-600 p-4 text-xs text-rose-700 dark:text-rose-300">
+            <div
+              className="editorial-card border-l-2 p-4 text-xs"
+              style={{ borderLeftColor: 'var(--danger)', color: 'var(--danger)' }}
+            >
               {error}
             </div>
           ) : comparison ? (
@@ -269,10 +285,14 @@ function CompareColumn({
   uniqueIds: Set<string>;
   sharedCodes: Set<string>;
 }) {
-  const sections: Array<{ title: string; bullets: BulletItem[] }> = [
+  const sections: Array<{
+    title: string;
+    isActionItems?: boolean;
+    bullets: Array<BulletItem | ActionItem>;
+  }> = [
     { title: `Dla Ciebie · ${roleName}`, bullets: doc.for_you },
     { title: 'Decyzje', bullets: doc.decisions },
-    { title: 'Zadania', bullets: doc.action_items },
+    { title: 'Zadania', isActionItems: true, bullets: doc.action_items },
     { title: 'Ryzyka i pytania', bullets: doc.risks_and_questions },
     { title: 'Pozostałe tematy', bullets: doc.other_topics },
   ];
@@ -305,9 +325,14 @@ function CompareColumn({
               <div className="space-y-1.5">
                 {sec.bullets.map((b) => {
                   const isUnique = uniqueIds.has(b.id);
+                  const bulletCodes =
+                    b.source_spans && b.source_spans.length > 0
+                      ? b.source_spans.map((s) => s.utterance_code)
+                      : (b.utterance_codes ?? []);
                   const isShared =
-                    !isUnique &&
-                    (b.utterance_codes ?? []).some((code) => sharedCodes.has(code));
+                    !isUnique && bulletCodes.some((code) => sharedCodes.has(code));
+                  const actionItem = sec.isActionItems ? (b as ActionItem) : null;
+                  const primaryText = actionItem ? actionItem.task || actionItem.text : b.text;
 
                   return (
                     <div
@@ -324,7 +349,7 @@ function CompareColumn({
                       }
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <p className="text-[var(--ink)] leading-snug">{b.text}</p>
+                        <p className="text-[var(--ink)] leading-snug font-medium">{primaryText}</p>
                         {isUnique ? (
                           <span
                             className="shrink-0 rounded-[4px] px-1.5 py-0.5 font-mono text-[10px] font-medium"
@@ -341,6 +366,20 @@ function CompareColumn({
                           </span>
                         ) : null}
                       </div>
+                      {actionItem && (
+                        <div className="mt-1.5 flex items-center flex-wrap gap-3 text-[11px] text-[var(--ink-secondary)]">
+                          <span className="inline-flex items-center gap-1">
+                            <User className="h-3 w-3 text-[var(--ink-muted)]" />
+                            <span>{actionItem.owner || 'Nieprzypisane'}</span>
+                          </span>
+                          {actionItem.deadline && (
+                            <span className="inline-flex items-center gap-1 font-mono text-[10px]">
+                              <Calendar className="h-3 w-3 text-[var(--ink-muted)]" />
+                              <span>{actionItem.deadline}</span>
+                            </span>
+                          )}
+                        </div>
+                      )}
                       {(() => {
                         const labels =
                           b.source_spans && b.source_spans.length > 0

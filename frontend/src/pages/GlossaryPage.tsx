@@ -173,10 +173,14 @@ export function GlossaryPage({ onNotify, sidebarCollapsed }: GlossaryPageProps) 
             </div>
 
             <div>
-              <label className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1">
+              <label
+                htmlFor="glossary-term"
+                className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1"
+              >
                 Termin / Skrót
               </label>
               <input
+                id="glossary-term"
                 type="text"
                 required
                 value={form.term}
@@ -187,10 +191,14 @@ export function GlossaryPage({ onNotify, sidebarCollapsed }: GlossaryPageProps) 
             </div>
 
             <div>
-              <label className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1">
+              <label
+                htmlFor="glossary-expansion"
+                className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1"
+              >
                 Rozwinięcie / Znaczenie
               </label>
               <input
+                id="glossary-expansion"
                 type="text"
                 required
                 value={form.expansion}
@@ -201,10 +209,14 @@ export function GlossaryPage({ onNotify, sidebarCollapsed }: GlossaryPageProps) 
             </div>
 
             <div>
-              <label className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1">
+              <label
+                htmlFor="glossary-category"
+                className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1"
+              >
                 Kategoria
               </label>
               <select
+                id="glossary-category"
                 value={form.category}
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
                 className="editorial-input w-full px-3 py-2 text-xs cursor-pointer"
@@ -218,10 +230,14 @@ export function GlossaryPage({ onNotify, sidebarCollapsed }: GlossaryPageProps) 
             </div>
 
             <div>
-              <label className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1">
+              <label
+                htmlFor="glossary-notes"
+                className="block font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ink-muted)] mb-1"
+              >
                 Notatki (opcjonalnie)
               </label>
               <textarea
+                id="glossary-notes"
                 rows={3}
                 value={form.notes}
                 onChange={(e) => setForm({ ...form, notes: e.target.value })}
@@ -248,6 +264,7 @@ export function GlossaryPage({ onNotify, sidebarCollapsed }: GlossaryPageProps) 
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
+                aria-label="Filtruj terminy, rozwinięcia lub kategorie"
                 placeholder="Filtruj terminy, rozwinięcia lub kategorie..."
                 className="editorial-input w-full pl-9 pr-3 py-2 text-xs"
               />
@@ -313,7 +330,7 @@ export function GlossaryPage({ onNotify, sidebarCollapsed }: GlossaryPageProps) 
                         <button
                           type="button"
                           onClick={() => void handleDelete(item)}
-                          className="p-1.5 text-[var(--ink-muted)] hover:text-rose-600 transition cursor-pointer"
+                          className="p-1.5 text-[var(--ink-muted)] hover:text-[var(--danger)] transition cursor-pointer"
                           title="Usuń termin"
                           aria-label="Usuń termin"
                         >
