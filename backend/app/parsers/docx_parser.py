@@ -117,7 +117,14 @@ def _detect_header_mapping(cells: list[str]) -> dict[str, int] | None:
 def _parse_table(table: Table) -> list[RawUtterance]:
     rows_cells: list[list[str]] = []
     for row in table.rows:
-        cells = [cell.text.strip() for cell in row.cells]
+        seen_tcs: set[Any] = set()
+        cells: list[str] = []
+        for cell in row.cells:
+            tc = cell._tc
+            if tc in seen_tcs:
+                continue
+            seen_tcs.add(tc)
+            cells.append(cell.text.strip())
         if any(cells):
             rows_cells.append(cells)
 

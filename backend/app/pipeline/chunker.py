@@ -10,6 +10,7 @@ from backend.app.models.schemas import Chunk, Utterance
 _PL_DIACRITIC_RE = re.compile(r"[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]")
 _DIGIT_RE = re.compile(r"\d")
 _PUNCT_RE = re.compile(r"[\[\]{}()<>:;,.!?/\\|@#$%^&*+=~`\"'-]")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
 def format_timestamp(seconds: float | None) -> str:
@@ -65,16 +66,42 @@ def effective_chunk_target_tokens(requested_target: int, num_ctx: int) -> int:
     return min(requested_target, max(1350, int(num_ctx * 0.30)))
 
 
+def _split_oversized_utterance(utterance: Utterance, target_tokens: int) -> list[str]:
+    """Sentence-split an oversized utterance into formatted slices fitting ``target_tokens``."""
+    sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(utterance.text.strip()) if s.strip()]
+    if len(sentences) <= 1:
+        return [format_utterance_line(utterance)]
+
+    prefix = f"[{utterance.utterance_code}] {utterance.speaker}: "
+    slices: list[str] = []
+    current_sents: list[str] = []
+
+    for sent in sentences:
+        candidate_text = " ".join([*current_sents, sent])
+        candidate_line = f"{prefix}{candidate_text}"
+        if current_sents and estimate_tokens(candidate_line) > target_tokens:
+            slices.append(f"{prefix}{' '.join(current_sents)}")
+            current_sents = [sent]
+        else:
+            current_sents.append(sent)
+
+    if current_sents:
+        slices.append(f"{prefix}{' '.join(current_sents)}")
+
+    return slices
+
+
 def chunk_utterances(
     utterances: list[Utterance],
     target_tokens: int = 1800,
     overlap_utterances: int = 1,
 ) -> list[Chunk]:
-    """Split utterances into overlapping chunks strictly along utterance boundaries.
+    """Split utterances into overlapping chunks along utterance boundaries.
 
     Guarantees:
-    - Never splits an individual utterance in half.
-    - A single utterance larger than ``target_tokens`` becomes its own 1-utterance chunk.
+    - Never splits normal utterances in half.
+    - Any single oversized utterance exceeding ``target_tokens`` is sentence-split into
+      bounded slices preserving its ``[Uxxx]`` anchor so a monologue cannot overflow ``num_ctx``.
     - Overlap strictly advances the start index so iteration always terminates.
     """
     if not utterances:
@@ -103,15 +130,26 @@ def chunk_utterances(
             end_idx += 1
 
         chunk_utts = utterances[start_idx:end_idx]
-        chunk_text = "\n".join(formatted_lines[start_idx:end_idx])
-        chunks.append(
-            Chunk(
-                chunk_index=len(chunks),
-                utterance_codes=[u.utterance_code for u in chunk_utts],
-                text=chunk_text,
-                token_estimate=estimate_tokens(chunk_text),
+        if len(chunk_utts) == 1 and line_tokens[start_idx] > target_tokens:
+            for slice_text in _split_oversized_utterance(chunk_utts[0], target_tokens):
+                chunks.append(
+                    Chunk(
+                        chunk_index=len(chunks),
+                        utterance_codes=[chunk_utts[0].utterance_code],
+                        text=slice_text,
+                        token_estimate=estimate_tokens(slice_text),
+                    )
+                )
+        else:
+            chunk_text = "\n".join(formatted_lines[start_idx:end_idx])
+            chunks.append(
+                Chunk(
+                    chunk_index=len(chunks),
+                    utterance_codes=[u.utterance_code for u in chunk_utts],
+                    text=chunk_text,
+                    token_estimate=estimate_tokens(chunk_text),
+                )
             )
-        )
 
         if end_idx >= n:
             break

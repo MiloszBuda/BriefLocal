@@ -253,9 +253,10 @@ def select_facts_with_quotas(
     scored_by_id: dict[str, ScoredFact] = {sf.fact.id: sf for sf in scored_facts}
     selected_by_id: dict[str, SelectedFact] = {}
 
-    # Tier 1: Guaranteed global pool (never dropped even if exceeding max_bullets).
+    # Tier 1: Guaranteed global pool capped proportionally for long (e.g. 2-hour) meetings.
     # For executive-level (detail_level="low") roles, exclude strongly deprioritized
     # micro-ops risks while keeping every global decision untouched.
+    tier1_cap = max(max_bullets * 2, 24)
     global_candidates = [
         sf
         for sf in scored_facts
@@ -270,7 +271,7 @@ def select_facts_with_quotas(
     global_candidates.sort(
         key=lambda sf: (-sf.global_importance, -sf.role_relevance, sf.fact.id)
     )
-    for sf in global_candidates:
+    for sf in global_candidates[:tier1_cap]:
         selected_by_id[sf.fact.id] = SelectedFact(
             fact=sf.fact,
             global_importance=sf.global_importance,
@@ -317,6 +318,14 @@ def select_facts_with_quotas(
             if scored_by_id[fid].role_relevance >= role_threshold
             and not _is_deprioritized_fact(scored_by_id[fid], role)
         ]
+        if not tier1_for_you_candidates:
+            fallback_floor = min(role_threshold, _ROLE_FALLBACK_THRESHOLD)
+            tier1_for_you_candidates = [
+                scored_by_id[fid]
+                for fid in tier1_ids
+                if scored_by_id[fid].role_relevance >= fallback_floor
+                and not _is_deprioritized_fact(scored_by_id[fid], role)
+            ]
         tier1_for_you_candidates.sort(key=lambda sf: _for_you_rank_key(sf, role))
 
         # Reserve up to half of `for_you` slots (at least 1 when available) for dedicated
@@ -376,10 +385,10 @@ def select_facts_with_quotas(
     # Tier 2C: For roles that don't always_include risks (e.g. Sales), surface up to 2
     # client/role-relevant risks so `Ryzyka i pytania otwarte` isn't artificially empty.
     if "risk" not in always_include and max_bullets >= 6:
-        has_risk_or_q = any(
-            item.fact.fact_type in ("risk", "open_question") for item in selected_by_id.values()
+        has_risk = any(
+            item.fact.fact_type == "risk" for item in selected_by_id.values()
         )
-        if not has_risk_or_q:
+        if not has_risk:
             role_risks = [
                 sf
                 for sf in scored_facts

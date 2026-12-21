@@ -140,7 +140,7 @@ class Settings(BaseSettings):
     # Chunking defaults (dynamically adapted per detected hardware tier)
     chunk_target_tokens: int = 1800
     chunk_max_tokens: int = 2200
-    chunk_overlap_utterances: int = 1
+    chunk_overlap_utterances: int = 2
 
     # Role Deep Scan defaults
     deep_scan_top_k: int = 4
@@ -235,7 +235,7 @@ class Settings(BaseSettings):
         disable_thinking = (
             profile.disable_thinking_for_json
             if not model_name_override
-            else "qwen3" in model_name.lower()
+            else any(m in model_name.lower() for m in ("qwen3", "deepseek-r1", "qwq"))
         )
         return model_name, profile.num_ctx, disable_thinking
 

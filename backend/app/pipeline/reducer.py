@@ -23,7 +23,8 @@ _OWNER_PARENS_RE = re.compile(r"\s*\([^)]*\)")
 _SAME_OWNER_ACTION_COSINE_THRESHOLD = 0.74
 _ACTION_STUB_MAX_CHARS = 42
 _STUB_MAX_UTTERANCE_DIST = 3
-_RISK_DUPLICATE_COSINE_THRESHOLD = 0.72
+_RISK_DUPLICATE_COSINE_THRESHOLD = 0.86
+_RISK_MIN_SHARED_STEMS = 3
 _UCODE_NUM_RE = re.compile(r"(\d+)")
 _ISSUE_CODE_RE = re.compile(r"\b([A-Z]{2,10}-\d{1,6})\b")
 _NON_TICKET_CODE_PREFIXES = frozenset(
@@ -275,15 +276,15 @@ class MergedFactResponse(BaseModel):
 
 
 def fact_embedding_text(fact: ExtractedFact) -> str:
-    """Build a compact canonical string representing a fact for embedding."""
-    parts = [f"{fact.fact_type}: {fact.content}"]
-    if fact.owner:
-        parts.append(f"owner: {fact.owner}")
-    if fact.deadline:
-        parts.append(f"deadline: {fact.deadline}")
+    """Build a compact canonical string representing a fact for embedding or matching."""
+    parts = [fact.content.strip()]
     if fact.topic_tags:
-        parts.append(f"tags: {', '.join(fact.topic_tags)}")
-    return " | ".join(parts)
+        parts.append(" ".join(tag.strip() for tag in fact.topic_tags if tag.strip()))
+    if fact.owner:
+        parts.append(fact.owner.strip())
+    if fact.deadline:
+        parts.append(fact.deadline.strip())
+    return " | ".join(part for part in parts if part)
 
 
 def _tokenize(text: str) -> set[str]:
@@ -511,7 +512,7 @@ def _should_merge_duplicate_risks(
         return True
 
     if enable_embeddings and sim >= _RISK_DUPLICATE_COSINE_THRESHOLD:
-        if _shared_risk_domain_concept_count(fact_a, fact_b) >= 2:
+        if _shared_risk_domain_concept_count(fact_a, fact_b) >= _RISK_MIN_SHARED_STEMS:
             return True
 
     return False
@@ -697,6 +698,7 @@ async def _llm_merge_cluster(
     num_ctx: int = 4096,
     num_gpu: int | None = None,
     num_thread: int | None = None,
+    think: bool | None = None,
 ) -> ExtractedFact:
     rep = _pick_representative_fact(cluster)
     items_desc = "\n".join(
@@ -727,6 +729,7 @@ async def _llm_merge_cluster(
             num_gpu=num_gpu,
             num_thread=num_thread,
             model=chat_model,
+            think=think,
         )
     except LLMError:
         return _deterministic_merge(cluster)
@@ -768,6 +771,7 @@ async def reduce_and_deduplicate_facts(
     num_gpu: int | None = None,
     num_thread: int | None = None,
     embed_num_gpu: int | None | _UnsetType = _UNSET,
+    think: bool | None = None,
 ) -> tuple[list[ExtractedFact], dict[str, list[float]]]:
     """Embed extracted facts in one batch, cluster duplicates, and merge clusters.
 
@@ -821,6 +825,24 @@ async def reduce_and_deduplicate_facts(
                     and _shared_domain_concept_count(facts[a], facts[b]) < 2
                 ):
                     return False
+                # Complete-linkage guard for risk clusters: every pair across merged
+                # risk components must itself satisfy the strict risk duplicate criteria.
+                if facts[a].fact_type == "risk" and facts[b].fact_type == "risk":
+                    pair_sim = float(sim_matrix[a, b])
+                    if enable_embeddings:
+                        if not _should_merge_duplicate_risks(
+                            facts[a],
+                            facts[b],
+                            pair_sim,
+                            enable_embeddings=True,
+                        ):
+                            return False
+                    else:
+                        codes_a = _extract_issue_codes(facts[a].content)
+                        codes_b = _extract_issue_codes(facts[b].content)
+                        shared_ticket = bool(codes_a and codes_b and (codes_a & codes_b))
+                        if not shared_ticket and pair_sim < sim_threshold:
+                            return False
         return True
 
     def union(a: int, b: int) -> bool:
@@ -841,8 +863,10 @@ async def reduce_and_deduplicate_facts(
     for i in range(n):
         for j in range(i + 1, n):
             sim = float(sim_matrix[i, j])
+            both_risks = facts[i].fact_type == "risk" and facts[j].fact_type == "risk"
             standard_match = (
-                sim >= sim_threshold
+                not (both_risks and enable_embeddings)
+                and sim >= sim_threshold
                 and _are_types_compatible(
                     facts[i].fact_type,
                     facts[j].fact_type,
@@ -900,6 +924,7 @@ async def reduce_and_deduplicate_facts(
                     num_ctx=num_ctx,
                     num_gpu=num_gpu,
                     num_thread=num_thread,
+                    think=think,
                 )
 
         reduced_facts.append(merged_fact)

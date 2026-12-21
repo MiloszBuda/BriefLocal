@@ -35,6 +35,11 @@ _VTT_SNIFF_RE = re.compile(
 
 
 def _decode_bytes(raw: bytes) -> str:
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
     for encoding in ("utf-8-sig", "cp1250", "latin-1"):
         try:
             return raw.decode(encoding)

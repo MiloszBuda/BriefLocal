@@ -6,7 +6,7 @@ import re
 from collections.abc import Sequence
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.app.config import Settings
 from backend.app.llm.client import (
@@ -17,6 +17,9 @@ from backend.app.llm.client import (
     invoke_embed_batch,
 )
 from backend.app.models.schemas import ExtractedFact, RoleProfile
+
+from .extractor import require_all_properties_in_schema
+from .reducer import fact_embedding_text
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+")
 _ROLE_SCORE_BATCH_SIZE = 40
@@ -66,108 +69,166 @@ _GENERIC_TOPIC_MODIFIERS = frozenset(
     }
 )
 
+def _compile_trigger_regex(
+    *,
+    exact: tuple[str, ...] = (),
+    prefixes: tuple[str, ...] = (),
+) -> re.Pattern[str]:
+    """Build a word-boundary trigger regex preventing false substring hits (e.g. api in kapitał)."""
+    parts: list[str] = [rf"(?<!\w){re.escape(tok)}(?!\w)" for tok in exact]
+    parts.extend(rf"(?<!\w){re.escape(pref)}" for pref in prefixes)
+    return re.compile("|".join(parts), flags=re.IGNORECASE)
+
+
 # Generalizable bilingual (PL/EN) query-expansion rules for short role focus_topics.
-# Each entry maps topic keyword prefixes -> rich semantic prototype text appended to the
-# triggering topic (preserving the original topic substring for deterministic tests).
-_FOCUS_EXPANSION_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+# Each entry maps a word-boundary trigger regex -> domain-general semantic prototype text
+# appended to the triggering topic (preserving the original topic substring).
+_FOCUS_EXPANSION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
-        ("roadmap", "priorytet", "scope", "zakres", "terminy wydań", "terminy wydan", "release"),
+        _compile_trigger_regex(
+            exact=("scope", "release", "zakres", "terminy wydań", "terminy wydan"),
+            prefixes=("roadmap", "priorytet"),
+        ),
         "product roadmap priorities release schedule feature scope deferral postponement Q1 Q4 "
         "roadmapa produktu priorytety wydań zakres funkcji przesunięcie na przyszły rok kwartał",
     ),
     (
-        ("użytkownik", "uzytkownik", "feedback", "ux", "onboarding", "usability"),
+        _compile_trigger_regex(
+            exact=("ux", "feedback", "onboarding", "usability"),
+            prefixes=("użytkownik", "uzytkownik"),
+        ),
         "user experience UX drop-off onboarding funnel conversion prototype time reduction "
-        "customer support tickets CSV export billing usability feedback klientów zgłoszenia",
+        "customer support tickets export billing usability feedback klientów zgłoszenia",
     ),
     (
-        ("architektur", "api", "wydajnoś", "wydajnosc", "performance", "infrastruk"),
-        "system architecture database PostgreSQL latency milliseconds req/s PgBouncer pooling "
-        "SQL composite indexes AWS RDS read replica API webhooks KSeF technical integration",
+        _compile_trigger_regex(
+            exact=("api", "performance"),
+            prefixes=("architektur", "wydajnoś", "wydajnosc", "infrastruk"),
+        ),
+        "system architecture database PostgreSQL latency milliseconds req/s connection pooling "
+        "SQL composite indexes cloud read replica API webhooks technical integration",
     ),
     (
-        ("bug", "środowisk", "srodowisk", "deployment", "dług tech", "dlug tech", "tech debt"),
+        _compile_trigger_regex(
+            exact=("bug", "bugs", "bugi", "bugów", "bugow", "deployment", "tech debt"),
+            prefixes=("środowisk", "srodowisk", "dług tech", "dlug tech"),
+        ),
         "production incidents outage Kubernetes cluster OOMKilled memory leak SSL certificate "
-        "expiration cert-manager webhook errors deployment stability technical debt bug fixes",
+        "expiration webhook errors deployment stability technical debt bug fixes",
     ),
     (
-        ("wymagania tech", "estymacj"),
+        _compile_trigger_regex(
+            prefixes=("wymagania tech", "estymacj"),
+        ),
         "engineering effort estimates working days sprint tasks technical specifications "
         "database migration testing architecture implementation scope estymacje dni roboczych",
     ),
     (
-        ("zasoby", "staffing", "hiring", "rekrutac"),
+        _compile_trigger_regex(
+            exact=("zasoby", "staffing", "hiring"),
+            prefixes=("rekrutac",),
+        ),
         "team staffing hiring senior backend developers recruiting candidates technical interview "
-        "salary bands compensation increase 10-12% SRE on-call engineer weekend coverage dyżur",
+        "salary bands compensation review SRE on-call engineer weekend coverage dyżur",
     ),
     (
-        ("ryzyka dostaw", "bloker", "velocity", "zależności", "zaleznosci", "procesy"),
-        "delivery risks capacity sprint estimates working days Black Friday database load risk "
+        _compile_trigger_regex(
+            exact=("velocity", "procesy"),
+            prefixes=("ryzyka dostaw", "bloker", "zależności", "zaleznosci"),
+        ),
+        "delivery risks capacity sprint estimates working days peak traffic database load risk "
         "on-call SRE coverage blockers cross-team dependencies engineering velocity",
     ),
     (
-        ("kontrakt", "upsell", "obiekcj", "konkurenc", "wymagania klient", "client"),
-        "enterprise client contract annual annex PLN revenue MRR growth new mid-market clients "
-        "customer churn rate billing requirements invoice Czechia CZK objections upsell",
+        _compile_trigger_regex(
+            exact=("upsell", "client", "clients"),
+            prefixes=("kontrakt", "obiekcj", "konkurenc", "wymagania klient"),
+        ),
+        "enterprise client contract annual annex revenue MRR growth new mid-market clients "
+        "customer churn rate billing requirements international invoicing objections upsell",
     ),
     (
-        ("terminy wdroż", "terminy wdroz", "sales", "sprzedaż", "sprzedaz", "lead", "marketing"),
-        "sales pipeline marketing LinkedIn campaign leads demo conversion cost per lead CPL "
-        "webinars customer case study go-live timeline client delivery Black Friday BLIK",
+        _compile_trigger_regex(
+            exact=("sales", "lead", "leads", "leady", "marketing"),
+            prefixes=("terminy wdroż", "terminy wdroz", "sprzedaż", "sprzedaz"),
+        ),
+        "sales pipeline marketing campaign leads demo conversion cost per lead CPL "
+        "webinars customer case study go-live timeline client delivery payment rollout",
     ),
     (
-        ("budżet i roi", "budzet i roi", "cele strateg", "strateg", "kamienie milowe"),
-        "executive financial KPIs MRR monthly recurring revenue growth PLN enterprise annex "
-        "annual value cloud AWS RDS monthly cost budget approval CFO salary bands review",
+        _compile_trigger_regex(
+            exact=("budżet i roi", "budzet i roi", "kamienie milowe"),
+            prefixes=("cele strateg", "strateg"),
+        ),
+        "executive financial KPIs MRR monthly recurring revenue growth enterprise annex "
+        "annual value cloud infrastructure monthly cost budget approval CFO salary review",
     ),
     (
-        ("ryzyka biznes", "decyzje wysok", "executive", "zarząd", "zarzad"),
+        _compile_trigger_regex(
+            exact=("executive",),
+            prefixes=("ryzyka biznes", "decyzje wysok", "zarząd", "zarzad"),
+        ),
         "strategic business decisions SLA uptime percentage target vs actual customer churn "
-        "revenue impact legal compliance KSeF Czechia invoicing CFO budget approval",
+        "revenue impact legal regulatory compliance international invoicing CFO budget approval",
     ),
     (
-        ("budżet", "budzet", "budget"),
-        "revenue MRR PLN annual contract annex pricing cloud infrastructure cost budget "
+        _compile_trigger_regex(
+            exact=("budget",),
+            prefixes=("budżet", "budzet"),
+        ),
+        "revenue MRR annual contract annex pricing cloud infrastructure cost budget "
         "marketing CPL cost per lead financial impact",
     ),
 )
 
-_DEPRIO_EXPANSION_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+_DEPRIO_EXPANSION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
-        (
-            "szczegóły tech",
-            "szczegoly tech",
-            "szczegóły implement",
-            "szczegoly implement",
-            "niskopoziom",
-            "implementac",
-            "ci/cd",
+        _compile_trigger_regex(
+            exact=("ci/cd",),
+            prefixes=(
+                "szczegóły tech",
+                "szczegoly tech",
+                "szczegóły implement",
+                "szczegoly implement",
+                "niskopoziom",
+                "implementac",
+            ),
         ),
         "low-level technical implementation details server latency milliseconds req/s "
         "endpoint /v1/ /v2/ kolumna INTEGER SQL schemat bazy migracja API mikroserwis "
-        "staging dane testowe regresja CI/CD GitLab RabbitMQ webhook idempotencja story point "
-        "PgBouncer config Kubernetes nodes",
+        "staging dane testowe regresja CI/CD message queue webhook idempotencja story point "
+        "connection pooling config Kubernetes nodes",
     ),
     (
-        ("refactoring", "refaktoring", "dług tech", "dlug tech"),
+        _compile_trigger_regex(
+            exact=("refactoring", "refaktoring"),
+            prefixes=("dług tech", "dlug tech"),
+        ),
         "internal code refactoring technical debt endpoint /v1/ /v2/ kolumna INTEGER SQL "
-        "schemat bazy migracja API mikroserwis staging dane testowe regresja CI/CD GitLab "
-        "RabbitMQ webhook idempotencja story point Kubernetes memory OOMKilled SSL certificates "
-        "database latency req/s PgBouncer connection pooling",
+        "schemat bazy migracja API mikroserwis staging dane testowe regresja CI/CD "
+        "message queue webhook idempotencja story point Kubernetes memory OOMKilled "
+        "SSL certificates database latency req/s connection pooling",
     ),
     (
-        ("operacyjne detale", "mikroszczegół", "mikroszczegol"),
-        "minor individual operational logistics single developer weekend Sunday laptop access "
-        "backup on-call shift availability sprint ticket entry",
+        _compile_trigger_regex(
+            prefixes=("operacyjne detale", "mikroszczegół", "mikroszczegol"),
+        ),
+        "minor individual operational logistics single developer weekend travel availability "
+        "backup on-call shift scheduling sprint ticket entry",
     ),
     (
-        ("szczegóły sprzedaż", "szczegoly sprzedaz", "sprzedaż", "sprzedaz", "sales"),
-        "sales pipeline marketing LinkedIn campaign leads CPL webinars case study MRR revenue "
+        _compile_trigger_regex(
+            exact=("sales",),
+            prefixes=("szczegóły sprzedaż", "szczegoly sprzedaz", "sprzedaż", "sprzedaz"),
+        ),
+        "sales pipeline marketing campaign leads CPL webinars case study MRR revenue "
         "enterprise client commercial negotiations",
     ),
     (
-        ("szczegóły budżet", "szczegoly budzet", "budżet", "budzet"),
-        "financial budget CFO negotiations salary bands compensation increase HR recruiting "
+        _compile_trigger_regex(
+            prefixes=("szczegóły budżet", "szczegoly budzet", "budżet", "budzet"),
+        ),
+        "financial budget CFO negotiations salary bands compensation review HR recruiting "
         "candidates hiring offers revenue MRR pricing",
     ),
 )
@@ -175,7 +236,7 @@ _DEPRIO_EXPANSION_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
 
 def _expand_role_queries(
     topics: list[str],
-    rules: tuple[tuple[tuple[str, ...], str], ...],
+    rules: tuple[tuple[re.Pattern[str], str], ...],
 ) -> list[str]:
     """Expand short role topics into rich bilingual semantic queries for embedding scoring."""
     expanded: list[str] = []
@@ -184,10 +245,9 @@ def _expand_role_queries(
         clean = topic.strip()
         if not clean:
             continue
-        lowered = clean.lower()
         additions: list[str] = []
-        for triggers, proto in rules:
-            if any(trig in lowered for trig in triggers):
+        for pattern, proto in rules:
+            if pattern.search(clean):
                 additions.append(proto)
         query = f"{clean} — {' '.join(additions)}" if additions else clean
         key = query.lower()
@@ -212,11 +272,15 @@ class ScoredFact(BaseModel):
 
 
 class _FactRoleScoreItem(BaseModel):
+    model_config = ConfigDict(json_schema_extra=require_all_properties_in_schema)
+
     idx: int
-    role_relevance: float
+    role_relevance: float = Field(ge=0.0, le=1.0)
 
 
 class _BatchRoleScoreResult(BaseModel):
+    model_config = ConfigDict(json_schema_extra=require_all_properties_in_schema)
+
     scores: list[_FactRoleScoreItem] = Field(default_factory=list)
 
 
@@ -256,16 +320,7 @@ def _calibrate_embedding_role_score(
     return _clamp01(blended + _EMB_LEXICAL_BONUS * _clamp01(lexical_focus))
 
 
-def fact_to_embedding_text(fact: ExtractedFact) -> str:
-    """Build a compact canonical string representation of a fact for embedding or matching."""
-    parts = [fact.content.strip()]
-    if fact.topic_tags:
-        parts.append(" ".join(tag.strip() for tag in fact.topic_tags if tag.strip()))
-    if fact.owner:
-        parts.append(fact.owner.strip())
-    if fact.deadline:
-        parts.append(fact.deadline.strip())
-    return " | ".join(part for part in parts if part)
+fact_to_embedding_text = fact_embedding_text
 
 
 def compute_heuristic_global_importance(fact: ExtractedFact) -> float:

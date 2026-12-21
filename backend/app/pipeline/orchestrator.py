@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -83,6 +86,26 @@ def _merge_glossaries(
     return list(by_key.values())
 
 
+def _compute_glossary_hash(glossary: list[GlossaryTerm]) -> str:
+    canonical = sorted(
+        (t.term.strip().lower(), t.expansion.strip(), t.notes.strip()) for t in glossary
+    )
+    payload = json.dumps(canonical, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def _compute_base_cache_key(
+    chat_model: str,
+    embed_model: str,
+    glossary: list[GlossaryTerm],
+    enable_embeddings: bool,
+) -> str:
+    """Build deterministic composite cache key for base extraction invalidation."""
+    glossary_hash = _compute_glossary_hash(glossary)
+    emb_key = embed_model if enable_embeddings else "none"
+    return f"{chat_model}|emb={emb_key}|gloss={glossary_hash}|use_emb={int(enable_embeddings)}"
+
+
 def _collect_doc_bullets(doc: MinutesDocument) -> list[BulletItem]:
     """Flatten all 5 bullet sections while avoiding duplicate copies of the same bullet."""
     raw: list[BulletItem] = [
@@ -124,6 +147,7 @@ class PipelineOrchestrator:
         self.settings = settings or get_settings()
         self.llm = llm
         self.detected_hardware: DetectedHardware | None = detected_hardware
+        self._extraction_locks: dict[str, asyncio.Lock] = {}
 
         if isinstance(target, Database):
             self.db: Database | None = target
@@ -183,8 +207,18 @@ class PipelineOrchestrator:
 
         model_size_gb = estimate_model_size_gb(chat_model, live_sizes)
         tuning = resolve_runtime_tuning(effective_tier, hw, model_size_gb=model_size_gb)
-        effective_num_ctx = tuning.chat_num_ctx if tuning.chat_num_ctx > 0 else profile_num_ctx
+        if tuning.chat_num_ctx > 0 and profile_num_ctx > 0:
+            effective_num_ctx = min(tuning.chat_num_ctx, profile_num_ctx)
+        else:
+            effective_num_ctx = tuning.chat_num_ctx if tuning.chat_num_ctx > 0 else profile_num_ctx
         return effective_tier, tuning, effective_num_ctx
+
+    def _get_meeting_lock(self, meeting_id: str) -> asyncio.Lock:
+        lock = self._extraction_locks.get(meeting_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._extraction_locks[meeting_id] = lock
+        return lock
 
     @staticmethod
     async def _emit(
@@ -234,6 +268,7 @@ class PipelineOrchestrator:
         num_thread: int | None = None,
         embed_num_gpu: int | None | _UnsetType = _UNSET,
         chunk_target_tokens: int | None = None,
+        think: bool | None = None,
         on_progress: ProgressCallback | None,
         stage_latencies_ms: dict[str, float],
     ) -> tuple[
@@ -246,195 +281,213 @@ class PipelineOrchestrator:
     ]:
         """Load cached role-agnostic chunks & base facts from SQLite, or run Map-Reduce."""
         meeting_id = meeting.id
-        cache_valid = (
-            not config.force_reextract
-            and self.meetings.has_base_cache(meeting_id)
-            and meeting.extraction_model == chat_model
+        expected_cache_key = _compute_base_cache_key(
+            chat_model=chat_model,
+            embed_model=embed_model,
+            glossary=glossary,
+            enable_embeddings=config.enable_embeddings,
         )
 
-        if cache_valid:
-            t0 = time.perf_counter()
+        async with self._get_meeting_lock(meeting_id):
+            latest_meeting = self.meetings.get_meeting(meeting_id)
+            stored_cache_key = (
+                latest_meeting.extraction_model
+                if latest_meeting is not None
+                else meeting.extraction_model
+            )
+            cache_valid = (
+                not config.force_reextract
+                and self.meetings.has_base_cache(meeting_id)
+                and stored_cache_key == expected_cache_key
+            )
+
+            if cache_valid:
+                t0 = time.perf_counter()
+                await self._emit(
+                    on_progress,
+                    stage="cache",
+                    message="Wykorzystanie cache ekstrakcji z SQLite (pominięto Map-Reduce).",
+                    percent=45.0,
+                )
+                cached_chunks = self.meetings.get_chunks(meeting_id)
+                cached_facts = self.meetings.get_extracted_facts(meeting_id, scope="base")
+
+                chunks: list[Chunk] = [c for c, _ in cached_chunks]
+                chunk_embeddings: dict[int, list[float]] = {
+                    c.chunk_index: emb.tolist()
+                    for c, emb in cached_chunks
+                    if emb is not None and emb.size > 0
+                }
+                base_facts: list[ExtractedFact] = [f for f, _ in cached_facts]
+                fact_embeddings: dict[str, list[float]] = {
+                    f.id: emb.tolist()
+                    for f, emb in cached_facts
+                    if emb is not None and emb.size > 0
+                }
+
+                # Backfill missing embeddings in a single batched call if needed.
+                # Chunk embeddings are ONLY needed when Role Deep Scan is enabled.
+                if config.enable_embeddings:
+                    missing_chunks = (
+                        [c for c in chunks if c.chunk_index not in chunk_embeddings]
+                        if config.enable_deep_scan
+                        else []
+                    )
+                    missing_facts = [f for f in base_facts if f.id not in fact_embeddings]
+                    if missing_chunks or missing_facts:
+                        batch_texts = [c.text for c in missing_chunks] + [
+                            fact_embedding_text(f) for f in missing_facts
+                        ]
+                        batch_vecs = await invoke_embed_batch(
+                            self.llm,
+                            batch_texts,
+                            model=embed_model,
+                            num_gpu=embed_num_gpu,
+                        )
+                        c_count = len(missing_chunks)
+                        for chunk_obj, vec in zip(
+                            missing_chunks, batch_vecs[:c_count], strict=True
+                        ):
+                            chunk_embeddings[chunk_obj.chunk_index] = list(vec)
+                        for fact_obj, vec in zip(missing_facts, batch_vecs[c_count:], strict=True):
+                            fact_embeddings[fact_obj.id] = list(vec)
+                        if missing_chunks:
+                            self.meetings.save_chunks(
+                                meeting_id,
+                                chunks,
+                                embeddings=[chunk_embeddings.get(c.chunk_index) for c in chunks],
+                            )
+                        if missing_facts:
+                            self.meetings.save_extracted_facts(
+                                meeting_id,
+                                base_facts,
+                                scope="base",
+                                embeddings=[fact_embeddings.get(f.id) for f in base_facts],
+                                extraction_model=expected_cache_key,
+                            )
+
+                stage_latencies_ms["cache"] = round((time.perf_counter() - t0) * 1000.0, 2)
+                return chunks, chunk_embeddings, base_facts, fact_embeddings, True, len(base_facts)
+
+            # Cache miss (or force_reextract / cache key changed) -> run Map-Reduce.
+            if config.force_reextract or self.meetings.has_base_cache(meeting_id):
+                self.meetings.clear_extraction_cache(meeting_id)
+
+            # Stage 2: Chunking
+            t_chunk = time.perf_counter()
             await self._emit(
                 on_progress,
-                stage="cache",
-                message="Wykorzystanie cache ekstrakcji z SQLite (pominięto Map-Reduce).",
-                percent=45.0,
+                stage="chunking",
+                message=f"Dzielenie {len(meeting.utterances)} wypowiedzi na chunki...",
+                percent=10.0,
             )
-            cached_chunks = self.meetings.get_chunks(meeting_id)
-            cached_facts = self.meetings.get_extracted_facts(meeting_id, scope="base")
+            requested_chunk_target = (
+                min(self.settings.chunk_target_tokens, chunk_target_tokens)
+                if chunk_target_tokens is not None and chunk_target_tokens > 0
+                else self.settings.chunk_target_tokens
+            )
+            target_tokens = effective_chunk_target_tokens(
+                requested_chunk_target,
+                num_ctx,
+            )
+            chunks = chunk_utterances(
+                meeting.utterances,
+                target_tokens=target_tokens,
+                overlap_utterances=self.settings.chunk_overlap_utterances,
+            )
+            stage_latencies_ms["chunking"] = round((time.perf_counter() - t_chunk) * 1000.0, 2)
 
-            chunks: list[Chunk] = [c for c, _ in cached_chunks]
-            chunk_embeddings: dict[int, list[float]] = {
-                c.chunk_index: emb.tolist()
-                for c, emb in cached_chunks
-                if emb is not None and emb.size > 0
-            }
-            base_facts: list[ExtractedFact] = [f for f, _ in cached_facts]
-            fact_embeddings: dict[str, list[float]] = {
-                f.id: emb.tolist()
-                for f, emb in cached_facts
-                if emb is not None and emb.size > 0
-            }
-
-            # Backfill missing embeddings in a single batched call if needed.
-            # Chunk embeddings are ONLY needed when Role Deep Scan is enabled.
-            if config.enable_embeddings:
-                missing_chunks = (
-                    [c for c in chunks if c.chunk_index not in chunk_embeddings]
-                    if config.enable_deep_scan
-                    else []
-                )
-                missing_facts = [f for f in base_facts if f.id not in fact_embeddings]
-                if missing_chunks or missing_facts:
-                    batch_texts = [c.text for c in missing_chunks] + [
-                        fact_embedding_text(f) for f in missing_facts
-                    ]
-                    batch_vecs = await invoke_embed_batch(
-                        self.llm,
-                        batch_texts,
-                        model=embed_model,
-                        num_gpu=embed_num_gpu,
-                    )
-                    c_count = len(missing_chunks)
-                    for chunk_obj, vec in zip(missing_chunks, batch_vecs[:c_count], strict=True):
-                        chunk_embeddings[chunk_obj.chunk_index] = list(vec)
-                    for fact_obj, vec in zip(missing_facts, batch_vecs[c_count:], strict=True):
-                        fact_embeddings[fact_obj.id] = list(vec)
-                    if missing_chunks:
-                        self.meetings.save_chunks(
-                            meeting_id,
-                            chunks,
-                            embeddings=[chunk_embeddings.get(c.chunk_index) for c in chunks],
-                        )
-                    if missing_facts:
-                        self.meetings.save_extracted_facts(
-                            meeting_id,
-                            base_facts,
-                            scope="base",
-                            embeddings=[fact_embeddings.get(f.id) for f in base_facts],
-                            extraction_model=chat_model,
-                        )
-
-            stage_latencies_ms["cache"] = round((time.perf_counter() - t0) * 1000.0, 2)
-            return chunks, chunk_embeddings, base_facts, fact_embeddings, True, len(base_facts)
-
-        # Cache miss (or force_reextract / extraction model changed) -> run Map-Reduce.
-        if config.force_reextract or self.meetings.has_base_cache(meeting_id):
-            self.meetings.clear_extraction_cache(meeting_id)
-
-        # Stage 2: Chunking
-        t_chunk = time.perf_counter()
-        await self._emit(
-            on_progress,
-            stage="chunking",
-            message=f"Dzielenie {len(meeting.utterances)} wypowiedzi na chunki...",
-            percent=10.0,
-        )
-        requested_chunk_target = (
-            min(self.settings.chunk_target_tokens, chunk_target_tokens)
-            if chunk_target_tokens is not None and chunk_target_tokens > 0
-            else self.settings.chunk_target_tokens
-        )
-        target_tokens = effective_chunk_target_tokens(
-            requested_chunk_target,
-            num_ctx,
-        )
-        chunks = chunk_utterances(
-            meeting.utterances,
-            target_tokens=target_tokens,
-            overlap_utterances=self.settings.chunk_overlap_utterances,
-        )
-        stage_latencies_ms["chunking"] = round((time.perf_counter() - t_chunk) * 1000.0, 2)
-
-        # Stage 3: Map extraction (LLM Phase #1)
-        t_ext = time.perf_counter()
-        total_chunks = len(chunks)
-        await self._emit(
-            on_progress,
-            stage="extracting",
-            message=f"Ekstrakcja faktów z {total_chunks} chunków...",
-            current=0,
-            total=total_chunks,
-            percent=15.0,
-        )
-
-        async def _chunk_progress(current: int, total: int) -> None:
-            pct = 15.0 + 30.0 * (current / max(1, total))
+            # Stage 3: Map extraction (LLM Phase #1)
+            t_ext = time.perf_counter()
+            total_chunks = len(chunks)
             await self._emit(
                 on_progress,
                 stage="extracting",
-                message=f"Ekstrakcja faktów: chunk {current}/{total}",
-                current=current,
-                total=total,
-                percent=round(pct, 1),
+                message=f"Ekstrakcja faktów z {total_chunks} chunków...",
+                current=0,
+                total=total_chunks,
+                percent=15.0,
             )
 
-        raw_facts = await extract_meeting_facts(
-            chunks,
-            glossary,
-            self.llm,
-            model=chat_model,
-            num_ctx=num_ctx,
-            num_gpu=num_gpu,
-            num_thread=num_thread,
-            on_progress=_chunk_progress,
-        )
-        stage_latencies_ms["extracting"] = round((time.perf_counter() - t_ext) * 1000.0, 2)
+            async def _chunk_progress(current: int, total: int) -> None:
+                pct = 15.0 + 30.0 * (current / max(1, total))
+                await self._emit(
+                    on_progress,
+                    stage="extracting",
+                    message=f"Ekstrakcja faktów: chunk {current}/{total}",
+                    current=current,
+                    total=total,
+                    percent=round(pct, 1),
+                )
 
-        # Stage 4: Embedding + Reduce/Deduplication (batched bge-m3 phase)
-        t_red = time.perf_counter()
-        await self._emit(
-            on_progress,
-            stage="reducing",
-            message=f"Scalanie i deduplikacja {len(raw_facts)} surowych faktów...",
-            percent=50.0,
-        )
-        chunk_embeddings = {}
-        if config.enable_embeddings and config.enable_deep_scan and chunks:
-            chunk_vecs = await invoke_embed_batch(
+            raw_facts = await extract_meeting_facts(
+                chunks,
+                glossary,
                 self.llm,
-                [c.text for c in chunks],
-                model=embed_model,
-                num_gpu=embed_num_gpu,
+                model=chat_model,
+                num_ctx=num_ctx,
+                num_gpu=num_gpu,
+                num_thread=num_thread,
+                think=think,
+                on_progress=_chunk_progress,
             )
-            chunk_embeddings = {
-                chunk_obj.chunk_index: list(vec)
-                for chunk_obj, vec in zip(chunks, chunk_vecs, strict=True)
-            }
+            stage_latencies_ms["extracting"] = round((time.perf_counter() - t_ext) * 1000.0, 2)
 
-        base_facts, fact_embeddings = await reduce_and_deduplicate_facts(
-            raw_facts,
-            self.llm,
-            embed_model=embed_model,
-            chat_model=chat_model,
-            enable_embeddings=config.enable_embeddings,
-            sim_threshold=self.settings.dedup_sim_threshold,
-            auto_merge_threshold=self.settings.dedup_auto_merge_threshold,
-            use_llm_merge=self.settings.use_llm_reduce_merge,
-            num_ctx=num_ctx,
-            num_gpu=num_gpu,
-            num_thread=num_thread,
-            embed_num_gpu=embed_num_gpu,
-        )
+            # Stage 4: Embedding + Reduce/Deduplication (batched bge-m3 phase)
+            t_red = time.perf_counter()
+            await self._emit(
+                on_progress,
+                stage="reducing",
+                message=f"Scalanie i deduplikacja {len(raw_facts)} surowych faktów...",
+                percent=50.0,
+            )
+            chunk_embeddings = {}
+            if config.enable_embeddings and config.enable_deep_scan and chunks:
+                chunk_vecs = await invoke_embed_batch(
+                    self.llm,
+                    [c.text for c in chunks],
+                    model=embed_model,
+                    num_gpu=embed_num_gpu,
+                )
+                chunk_embeddings = {
+                    chunk_obj.chunk_index: list(vec)
+                    for chunk_obj, vec in zip(chunks, chunk_vecs, strict=True)
+                }
 
-        self.meetings.save_chunks(
-            meeting_id,
-            chunks,
-            embeddings=[chunk_embeddings.get(c.chunk_index) for c in chunks]
-            if chunk_embeddings
-            else None,
-        )
-        self.meetings.save_extracted_facts(
-            meeting_id,
-            base_facts,
-            scope="base",
-            embeddings=[fact_embeddings.get(f.id) for f in base_facts]
-            if fact_embeddings
-            else None,
-            extraction_model=chat_model,
-        )
-        stage_latencies_ms["reducing"] = round((time.perf_counter() - t_red) * 1000.0, 2)
-        return chunks, chunk_embeddings, base_facts, fact_embeddings, False, len(raw_facts)
+            base_facts, fact_embeddings = await reduce_and_deduplicate_facts(
+                raw_facts,
+                self.llm,
+                embed_model=embed_model,
+                chat_model=chat_model,
+                enable_embeddings=config.enable_embeddings,
+                sim_threshold=self.settings.dedup_sim_threshold,
+                auto_merge_threshold=self.settings.dedup_auto_merge_threshold,
+                use_llm_merge=self.settings.use_llm_reduce_merge,
+                num_ctx=num_ctx,
+                num_gpu=num_gpu,
+                num_thread=num_thread,
+                embed_num_gpu=embed_num_gpu,
+                think=think,
+            )
+
+            self.meetings.save_chunks(
+                meeting_id,
+                chunks,
+                embeddings=[chunk_embeddings.get(c.chunk_index) for c in chunks]
+                if chunk_embeddings
+                else None,
+            )
+            self.meetings.save_extracted_facts(
+                meeting_id,
+                base_facts,
+                scope="base",
+                embeddings=[fact_embeddings.get(f.id) for f in base_facts]
+                if fact_embeddings
+                else None,
+                extraction_model=expected_cache_key,
+            )
+            stage_latencies_ms["reducing"] = round((time.perf_counter() - t_red) * 1000.0, 2)
+            return chunks, chunk_embeddings, base_facts, fact_embeddings, False, len(raw_facts)
 
     async def _run_or_load_deep_scan(
         self,
@@ -443,6 +496,7 @@ class PipelineOrchestrator:
         chunks: list[Chunk],
         chunk_embeddings: dict[int, list[float]],
         base_facts: list[ExtractedFact],
+        base_fact_embeddings: dict[str, list[float]] | None = None,
         role: RoleProfile,
         glossary: list[GlossaryTerm],
         config: PipelineConfig,
@@ -452,6 +506,7 @@ class PipelineOrchestrator:
         num_gpu: int | None = None,
         num_thread: int | None = None,
         embed_num_gpu: int | None | _UnsetType = _UNSET,
+        think: bool | None = None,
         on_progress: ProgressCallback | None,
         stage_latencies_ms: dict[str, float],
     ) -> tuple[list[ExtractedFact], dict[str, list[float]], bool]:
@@ -516,6 +571,8 @@ class PipelineOrchestrator:
             embed_num_gpu=embed_num_gpu,
             top_k=self.settings.deep_scan_top_k,
             enable_embeddings=config.enable_embeddings,
+            think=think,
+            base_fact_embeddings=base_fact_embeddings,
         )
 
         ds_embs = {}
@@ -617,6 +674,8 @@ class PipelineOrchestrator:
                 num_ctx=num_ctx,
                 num_gpu=num_gpu,
                 num_thread=num_thread,
+                think=think_flag,
+                detected_language=meeting.detected_language,
             )
             resolved_lang = resolve_output_language(
                 config.output_language,
@@ -709,6 +768,7 @@ class PipelineOrchestrator:
             num_thread=num_thread,
             embed_num_gpu=embed_num_gpu,
             chunk_target_tokens=chunk_target_tokens,
+            think=think_flag,
             on_progress=on_progress,
             stage_latencies_ms=stage_latencies_ms,
         )
@@ -721,6 +781,7 @@ class PipelineOrchestrator:
                 chunks=chunks,
                 chunk_embeddings=chunk_embeddings,
                 base_facts=base_facts,
+                base_fact_embeddings=fact_embeddings,
                 role=role,
                 glossary=combined_glossary,
                 config=config,
@@ -730,6 +791,7 @@ class PipelineOrchestrator:
                 num_gpu=num_gpu,
                 num_thread=num_thread,
                 embed_num_gpu=embed_num_gpu,
+                think=think_flag,
                 on_progress=on_progress,
                 stage_latencies_ms=stage_latencies_ms,
             )

@@ -448,11 +448,21 @@ async def test_score_facts_llm_ordinal_idx_single_batch_and_num_gpu() -> None:
         _BatchRoleScoreResult,
         lambda _msgs: _BatchRoleScoreResult(
             scores=[
-                _FactRoleScoreItem(idx=1, role_relevance=1.25),  # out-of-range -> clamped to 1.0
+                _FactRoleScoreItem(idx=1, role_relevance=1.0),
                 _FactRoleScoreItem(idx=35, role_relevance=0.20),
             ]
         ),
     )
+
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        _FactRoleScoreItem(idx=1, role_relevance=1.25)
+
+    item_schema = _FactRoleScoreItem.model_json_schema()
+    assert set(item_schema["required"]) == {"idx", "role_relevance"}
+    assert item_schema["properties"]["role_relevance"]["minimum"] == 0.0
+    assert item_schema["properties"]["role_relevance"]["maximum"] == 1.0
 
     scored = await score_facts(
         facts,
@@ -2438,3 +2448,295 @@ async def test_orchestrator_skips_chunk_embeddings_when_deep_scan_disabled(tmp_p
     assert run_2.metrics["deep_scan_facts_count"] == 1
     stored_chunks_r2 = meetings_repo.get_chunks(meeting.id)
     assert all(emb is not None and emb.size > 0 for _, emb in stored_chunks_r2)
+
+
+def test_scorer_word_boundary_expansion_and_no_overfitted_terms() -> None:
+    from backend.app.pipeline.scorer import (
+        _DEPRIO_EXPANSION_RULES,
+        _FOCUS_EXPANSION_RULES,
+        _expand_role_queries,
+    )
+
+    # Ensure dataset-overfitted terms were purged from expansion rules
+    all_protos = " ".join(proto for _, proto in (*_FOCUS_EXPANSION_RULES, *_DEPRIO_EXPANSION_RULES))
+    for banned in ("Black Friday", "BLIK", "Czechia", "PgBouncer", "Sunday laptop"):
+        assert banned.lower() not in all_protos.lower()
+
+    # Word-boundary regexes must NOT trigger "api" on "kapitał"/"zapis" or "ux" on "linux"
+    assert _expand_role_queries(["kapitał zakładowy"], _FOCUS_EXPANSION_RULES) == [
+        "kapitał zakładowy"
+    ]
+    assert _expand_role_queries(["zapis danych"], _FOCUS_EXPANSION_RULES) == ["zapis danych"]
+    assert _expand_role_queries(["linux kernel"], _FOCUS_EXPANSION_RULES) == ["linux kernel"]
+
+    # Real standalone "API" and "UX" DO trigger expansion
+    api_q = _expand_role_queries(["integracja API"], _FOCUS_EXPANSION_RULES)[0]
+    ux_q = _expand_role_queries(["badania UX"], _FOCUS_EXPANSION_RULES)[0]
+    assert "system architecture" in api_q
+    assert "user experience" in ux_q
+
+
+def test_selector_tier1_cap_tier2c_risk_only_and_tier1_for_you_fallback() -> None:
+    def _mk(fid: str, ftype: Any, g: float, r: float) -> ScoredFact:
+        return ScoredFact(
+            fact=ExtractedFact(
+                id=fid,
+                fact_type=ftype,
+                content=f"Ustalenie numer {fid} dotyczące roadmapy.",
+                utterance_codes=["U001"],
+                base_global_importance=g,
+            ),
+            global_importance=g,
+            role_relevance=r,
+            heuristic_global=g,
+            llm_global=g,
+            embedding_role=r,
+        )
+
+    # 1) 2-hour meeting: 40 Tier-1 decisions with max_bullets=10 -> capped at max(20, 24) = 24
+    pm_role = _pm_role().model_copy(update={"max_bullets": 10})
+    many_decisions = [_mk(f"d-{i:02d}", "decision", 0.90, 0.30) for i in range(40)]
+    selected_2h = select_facts_with_quotas(many_decisions, pm_role)
+    assert len(selected_2h) == 24
+
+    # 2) Tier 2C: existing open_question must NOT suppress surfacing a relevant risk for Sales
+    sales_role = RoleProfile(
+        id="preset-sales",
+        name="Sprzedaż",
+        focus_topics=["klient", "budżet"],
+        deprioritize=["refaktoring"],
+        always_include=["decision", "action_item"],
+        detail_level="medium",
+        max_bullets=10,
+    )
+    sales_scored = [
+        _mk("d1", "decision", 0.90, 0.75),
+        _mk("q1", "open_question", 0.65, 0.80),  # enters via dedicated role quota
+        _mk("r1", "risk", 0.82, 0.50),  # must still be surfaced by Tier 2C!
+    ]
+    sel_sales = select_facts_with_quotas(sales_scored, sales_role, role_threshold=0.55)
+    assert "r1" in {s.fact.id for s in sel_sales}
+
+    # 3) All facts in Tier 1 with role_relevance in [0.42, 0.55) -> fallback populates `for_you`
+    tier1_only = [
+        _mk("d1", "decision", 0.90, 0.46),
+        _mk("d2", "decision", 0.88, 0.35),
+    ]
+    sel_fallback = select_facts_with_quotas(tier1_only, pm_role, role_threshold=0.55)
+    for_you_ids = {s.fact.id for s in sel_fallback if s.in_for_you}
+    assert for_you_ids == {"d1"}
+
+
+def test_synthesizer_ponglish_not_rejected_and_scoped_action_inference() -> None:
+    from backend.app.pipeline.synthesizer import _infer_action_fields
+
+    # Diacritic-free Ponglish bullet must NOT be falsely rejected in PL mode
+    assert (
+        _is_prompt_echo_or_placeholder(
+            "Deploy the new API gateway on staging with circuit breaker",
+            "pl",
+        )
+        is False
+    )
+    # Multi-sentence quote must be scoped so Piotr's deadline doesn't leak onto Anna's action
+    owner, deadline = _infer_action_fields(
+        "Anna",
+        None,
+        texts=["Anna odpowiada za rozmowę z CFO."],
+        quotes=[
+            "Piotr do wtorku zamyka dyżur on-call. "
+            "Kasia wyśle raport dziś. Ja biorę na siebie rozmowę z CFO."
+        ],
+    )
+    assert owner == "Anna"
+    assert deadline is None
+
+
+@pytest.mark.asyncio
+async def test_verifier_adjacent_turn_scaling_fleeting_e_stage2_clear_and_exec_summary() -> None:
+    from backend.app.pipeline.verifier import _owner_appears_in_sources
+
+    # 1) Numeric boundaries + tys./k/mln scaling
+    assert _number_appears_in_source("2", "W 2024 roku wdrożyliśmy 42 funkcje.") is False
+    assert _number_appears_in_source("10 000", "Budżet wynosi 10 tysięcy złotych.") is True
+    assert _number_appears_in_source("10 tys.", "Budżet wynosi 10 000 PLN.") is True
+    assert _number_appears_in_source("1,5 mln", "Przychód roczny to 1 500 000 PLN.") is True
+    assert _number_appears_in_source("1500000", "Przychód roczny to 1.5 mln PLN.") is True
+
+    # 2) Polish fleeting-e owner matching
+    utts_fleeting = [
+        Utterance(
+            utterance_code="U001",
+            seq_index=0,
+            speaker="Anna",
+            start_char=0,
+            end_char=80,
+            text="Przypiszmy to do Marka, Tomka oraz Pawła przed wdrożeniem.",
+        )
+    ]
+    assert _owner_appears_in_sources("Marek", utts_fleeting) is True
+    assert _owner_appears_in_sources("Tomek", utts_fleeting) is True
+    assert _owner_appears_in_sources("Paweł", utts_fleeting) is True
+
+    # 3) Adjacent seq_index - 1 grounding + 5-digit code + deduplicated metrics + exec summary check
+    utts = [
+        Utterance(
+            utterance_code="U9999",
+            seq_index=0,
+            speaker="Anna",
+            start_char=0,
+            end_char=70,
+            text="Czy budżet 10 tysięcy złotych na nowy serwer jest zatwierdzony?",
+        ),
+        Utterance(
+            utterance_code="U10000",
+            seq_index=1,
+            speaker="Marek",
+            start_char=71,
+            end_char=130,
+            text="Tak, zatwierdzamy i dopilnuję wdrożenia na serwerze.",
+        ),
+    ]
+    shared_act_text = "Marek dopilnuje wdrożenia serwera w budżecie 10 000 PLN."
+    draft = MinutesDocument(
+        meeting_title="Budget Sync",
+        role_name="Engineering Manager",
+        output_language="pl",
+        executive_summary="Zatwierdzono budżet 10 000 PLN oraz dodatkowy koszt 888888 PLN.",
+        for_you=[
+            BulletItem(
+                id="fy-1",
+                text=shared_act_text,
+                fact_type="action_item",
+                utterance_codes=["U10000"],
+            )
+        ],
+        action_items=[
+            ActionItem(
+                id="act-1",
+                text=shared_act_text,
+                owner="Marek",
+                task="Dopilnuje wdrożenia serwera",
+                deadline="w piątek",  # Not in U10000 -> soft Stage-1 partial
+                utterance_codes=["U10000"],
+            )
+        ],
+    )
+    s1_doc, s1_metrics = ground_and_verify_deterministic(draft, utts)
+    # Adjacent U9999 auto-attached because "10 000" matches "10 tysięcy" in seq_index - 1!
+    assert s1_doc.for_you[0].utterance_codes == ["U9999", "U10000"]
+    assert len(s1_doc.for_you[0].source_spans) == 2
+    assert s1_doc.for_you[0].verification_status == "supported"
+    # Metrics deduplicated: only 1 unique bullet across for_you + action_items!
+    assert s1_metrics["total_bullets"] == 1
+    # Executive summary check flags ungrounded 888888 while grounding 10 000
+    assert s1_metrics["executive_summary_grounded"] is False
+    assert "888888" in s1_metrics["executive_summary_unmatched_numbers"]
+    assert "10 000" not in s1_metrics["executive_summary_unmatched_numbers"]
+
+    # 4) Stage-2 prefers ActionItem (verifying owner/deadline) and clears soft Stage-1 partial
+    draft_soft_partial = MinutesDocument(
+        meeting_title="Budget Sync",
+        role_name="Engineering Manager",
+        output_language="pl",
+        executive_summary="Zatwierdzono budżet 10 000 PLN.",
+        for_you=[
+            BulletItem(
+                id="fy-soft",
+                text="Marek dopilnuje wdrożenia w 14 dni.",
+                fact_type="action_item",
+                utterance_codes=["U10000"],
+            )
+        ],
+        action_items=[
+            ActionItem(
+                id="act-soft",
+                text="Marek dopilnuje wdrożenia w 14 dni.",
+                owner="Marek",
+                task="Dopilnuje wdrożenia",
+                deadline="za dwa tygodnie",
+                utterance_codes=["U10000"],
+            )
+        ],
+    )
+    captured_stage2: list[str] = []
+    llm = MockLLMClient()
+    llm.register_handler(
+        _BatchVerificationResult,
+        lambda msgs: (
+            captured_stage2.append(msgs[1]["content"])
+            or _BatchVerificationResult(
+                judgments=[_BulletJudgment(idx=1, status="supported", note="")]
+            )
+        ),
+    )
+    cfg = PipelineConfig(enable_llm_verification=True, selective_llm_verification=True)
+    s2_doc, s2_metrics = await verify_minutes_document(draft_soft_partial, utts, cfg, llm)
+    assert "owner=Marek | deadline=za dwa tygodnie" in captured_stage2[0]
+    assert s2_doc.action_items[0].verification_status == "supported"
+    assert s2_doc.action_items[0].verification_note is None
+    assert s2_metrics["executive_summary_grounded"] is True
+    assert s2_metrics["total_bullets"] == 1
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_cache_key_invalidation_and_concurrent_lock(tmp_path: Path) -> None:
+    import asyncio
+
+    db_path = tmp_path / "cache_lock.db"
+    settings = Settings(db_path=db_path)
+    db = Database(db_path)
+    db.init_db(seed_presets=True)
+    meeting = MeetingRepository(db).create_meeting(
+        title="Cache & Lock Sync",
+        parsed=_sample_parsed_transcript(),
+    )
+
+    llm = MockLLMClient()
+    _register_deterministic_extraction(llm)
+    orchestrator = PipelineOrchestrator(db=db, llm=llm, settings=settings)
+
+    cfg = PipelineConfig(
+        model_profile="fast_4gb",
+        enable_embeddings=True,
+        enable_llm_scoring=False,
+        enable_llm_verification=False,
+        fast_synthesis=True,
+    )
+
+    # 1) Concurrent cold-cache runs serialize via per-meeting asyncio.Lock -> extract once!
+    r1, r2 = await asyncio.gather(
+        orchestrator.run_meeting_minutes(meeting.id, "preset-pm", cfg),
+        orchestrator.run_meeting_minutes(meeting.id, "preset-dev", cfg),
+    )
+    assert sorted([r1.metrics["cache_hit"], r2.metrics["cache_hit"]]) == [False, True]
+    ext_calls_after_concurrent = sum(
+        1 for e in llm.call_log if e.get("schema") == "ChunkExtractionResponse"
+    )
+    assert ext_calls_after_concurrent == 1
+    assert all(
+        e["think"] is False
+        for e in llm.call_log
+        if e.get("schema") == "ChunkExtractionResponse"
+    )
+
+    # 2) Changing enable_embeddings invalidates cache
+    r_no_emb = await orchestrator.run_meeting_minutes(
+        meeting.id,
+        "preset-pm",
+        cfg.model_copy(update={"enable_embeddings": False}),
+    )
+    assert r_no_emb.metrics["cache_hit"] is False
+
+    # 3) Adding a glossary term invalidates cache
+    from backend.app.models.schemas import GlossaryTermCreate
+
+    orchestrator.glossary.create_term(
+        GlossaryTermCreate(term="NEWTERM", expansion="New Domain Term")
+    )
+    r_gloss = await orchestrator.run_meeting_minutes(
+        meeting.id,
+        "preset-pm",
+        cfg.model_copy(update={"enable_embeddings": False}),
+    )
+    assert r_gloss.metrics["cache_hit"] is False

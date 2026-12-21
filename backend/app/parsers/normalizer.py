@@ -62,6 +62,12 @@ _NON_SPEAKER_LABELS = frozenset(
         "title",
         "tytuł",
         "tytul",
+        "decyzja",
+        "ryzyko",
+        "cel",
+        "wniosek",
+        "zadanie",
+        "priorytet",
     }
 )
 
@@ -1043,11 +1049,18 @@ def detect_language(text: str) -> DetectedLanguage:
     return "pl" if pl_score >= en_score else "en"
 
 
+_UNKNOWN_MAX_MERGE_GAP_SEC = 1.5
+_MAX_MERGED_WORDS = 220
+_MAX_MERGED_DURATION_SEC = 45.0
+
+
 def _merge_raw_utterances(
     raw_utterances: list[RawUtterance],
     max_merge_gap_sec: float = 3.0,
+    max_merged_words: int = _MAX_MERGED_WORDS,
+    max_merged_duration_sec: float = _MAX_MERGED_DURATION_SEC,
 ) -> list[RawUtterance]:
-    """Merge consecutive utterances from the same speaker within *max_merge_gap_sec*."""
+    """Merge consecutive utterances from the same speaker within safe gap and length bounds."""
     merged: list[RawUtterance] = []
     # Track the latest timestamp seen in each merged entry for multi-turn chaining
     last_timestamps: list[float | None] = []
@@ -1064,15 +1077,33 @@ def _merge_raw_utterances(
             prev = merged[-1]
             prev_last_ts = last_timestamps[-1]
             same_speaker = prev.speaker.casefold() == speaker.casefold()
+            is_unknown = speaker.casefold() == DEFAULT_SPEAKER.casefold()
+            effective_gap_limit = (
+                min(max_merge_gap_sec, _UNKNOWN_MAX_MERGE_GAP_SEC)
+                if is_unknown
+                else max_merge_gap_sec
+            )
 
             should_merge = False
             if same_speaker:
                 if prev_last_ts is not None and item.start_sec is not None:
                     gap = item.start_sec - prev_last_ts
-                    if gap <= max_merge_gap_sec:
+                    if 0.0 <= gap <= effective_gap_limit:
                         should_merge = True
-                elif item.allow_merge_without_timestamps and prev.allow_merge_without_timestamps:
+                elif (
+                    not is_unknown
+                    and item.allow_merge_without_timestamps
+                    and prev.allow_merge_without_timestamps
+                ):
                     should_merge = True
+
+            if should_merge:
+                combined_words = len(prev.text.split()) + len(cleaned_text.split())
+                if combined_words > max_merged_words:
+                    should_merge = False
+            if should_merge and prev.start_sec is not None and item_last_ts is not None:
+                if (item_last_ts - prev.start_sec) > max_merged_duration_sec:
+                    should_merge = False
 
             if should_merge:
                 prev.text = f"{prev.text} {cleaned_text}"

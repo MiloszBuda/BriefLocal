@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import uuid
 
 import numpy as np
 
@@ -19,17 +18,19 @@ from backend.app.models.schemas import Chunk, ExtractedFact, GlossaryTerm, RoleP
 
 from .extractor import (
     ChunkExtractionResponse,
-    _expand_terse_fragment,
     _format_code_range,
-    _normalize_optional_str,
-    build_deterministic_quote,
-    extract_action_owner_and_deadline,
     format_glossary_for_prompt,
-    infer_glossary_topic_tags,
     parse_chunk_speakers_and_texts,
-    sanitize_utterance_codes,
+    postprocess_raw_fact,
 )
-from .reducer import lexical_jaccard
+from .reducer import (
+    _RISK_DUPLICATE_COSINE_THRESHOLD,
+    _RISK_MIN_SHARED_STEMS,
+    _shared_risk_domain_concept_count,
+    fact_embedding_text,
+    has_numeric_conflict,
+    lexical_jaccard,
+)
 
 _WORD_RE = re.compile(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{2,}")
 
@@ -129,6 +130,30 @@ def _is_duplicate_of_existing(
     return False
 
 
+def _is_semantic_duplicate(
+    candidate: ExtractedFact,
+    cand_vec: np.ndarray,
+    existing: list[tuple[ExtractedFact, np.ndarray]],
+    *,
+    sim_threshold: float = 0.84,
+) -> bool:
+    for item, item_vec in existing:
+        if item.fact_type != candidate.fact_type:
+            continue
+        if has_numeric_conflict(candidate, item):
+            continue
+        sim = float(np.dot(cand_vec, item_vec))
+        if candidate.fact_type == "risk":
+            if (
+                sim >= _RISK_DUPLICATE_COSINE_THRESHOLD
+                and _shared_risk_domain_concept_count(candidate, item) >= _RISK_MIN_SHARED_STEMS
+            ):
+                return True
+        elif sim >= sim_threshold:
+            return True
+    return False
+
+
 async def run_role_deep_scan(
     chunks: list[Chunk],
     chunk_embeddings: dict[int, list[float]],
@@ -144,6 +169,8 @@ async def run_role_deep_scan(
     embed_num_gpu: int | None | _UnsetType = _UNSET,
     top_k: int = 4,
     enable_embeddings: bool = True,
+    think: bool | None = None,
+    base_fact_embeddings: dict[str, list[float]] | None = None,
 ) -> list[ExtractedFact]:
     """Scan top-K role-relevant chunks for subtle/niche facts missing from ``base_facts``."""
     selected_chunks = await _select_top_k_chunks(
@@ -208,49 +235,58 @@ async def run_role_deep_scan(
             num_gpu=num_gpu,
             num_thread=num_thread,
             model=chat_model,
+            think=think,
         )
 
         for idx, raw in enumerate(response.facts):
-            raw_content = raw.content.strip()
-            if not raw_content:
-                continue
-            codes = sanitize_utterance_codes(raw.utterance_codes, valid_codes)
-            if not codes:
-                continue
-            primary_entry = chunk_speakers.get(codes[0])
-            utt_text = primary_entry[1] if primary_entry else ""
-            quote = build_deterministic_quote(codes, chunk_speakers)
-            content = _expand_terse_fragment(raw_content, quote, utterance_text=utt_text)
-            owner = _normalize_optional_str(raw.owner)
-            deadline = _normalize_optional_str(raw.deadline)
-            if raw.fact_type == "action_item" and (owner is None or deadline is None):
-                speaker_name: str | None = (
-                    primary_entry[0] if len(codes) == 1 and primary_entry else None
-                )
-                inferred_owner, inferred_deadline = extract_action_owner_and_deadline(
-                    content,
-                    quote,
-                    speaker=speaker_name,
-                    utterance_text=utt_text,
-                )
-                owner = owner or inferred_owner
-                deadline = deadline or inferred_deadline
-            candidate = ExtractedFact(
-                id=f"deep-c{chunk.chunk_index}-{idx:02d}-{uuid.uuid4().hex[:8]}",
+            candidate = postprocess_raw_fact(
+                raw,
+                chunk=chunk,
+                idx=idx,
+                valid_codes=valid_codes,
+                chunk_speakers=chunk_speakers,
+                glossary=glossary,
                 scope="role_deep_scan",
                 role_hash=role_hash,
-                fact_type=raw.fact_type,
-                content=content,
-                owner=owner,
-                deadline=deadline,
-                topic_tags=infer_glossary_topic_tags(content, glossary),
-                utterance_codes=codes,
-                quote=quote,
-                base_global_importance=max(0.0, min(1.0, float(raw.base_global_importance))),
+                id_prefix="deep",
             )
+            if candidate is None:
+                continue
             if _is_duplicate_of_existing(candidate, existing_pool):
                 continue
             existing_pool.append(candidate)
             deep_facts.append(candidate)
+
+    # Semantic cosine deduplication against base_facts and among deep_facts when embeddings exist.
+    if enable_embeddings and deep_facts:
+        provided_embs = base_fact_embeddings or {}
+        missing_base = [f for f in base_facts if f.id not in provided_embs]
+        texts_to_embed = [fact_embedding_text(f) for f in missing_base] + [
+            fact_embedding_text(f) for f in deep_facts
+        ]
+        vecs = await invoke_embed_batch(
+            llm,
+            texts_to_embed,
+            model=embed_model,
+            num_gpu=embed_num_gpu,
+        )
+        base_vecs: dict[str, np.ndarray] = {
+            fid: _unit_vec(vec) for fid, vec in provided_embs.items() if vec
+        }
+        m_count = len(missing_base)
+        for fact_obj, vec in zip(missing_base, vecs[:m_count], strict=True):
+            base_vecs[fact_obj.id] = _unit_vec(vec)
+
+        existing_with_vecs: list[tuple[ExtractedFact, np.ndarray]] = [
+            (f, base_vecs[f.id]) for f in base_facts if f.id in base_vecs
+        ]
+        deduped_deep: list[ExtractedFact] = []
+        for cand, raw_vec in zip(deep_facts, vecs[m_count:], strict=True):
+            cand_vec = _unit_vec(raw_vec)
+            if _is_semantic_duplicate(cand, cand_vec, existing_with_vecs):
+                continue
+            existing_with_vecs.append((cand, cand_vec))
+            deduped_deep.append(cand)
+        return deduped_deep
 
     return deep_facts

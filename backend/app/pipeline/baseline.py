@@ -8,6 +8,7 @@ from typing import Literal
 from backend.app.config import Settings, get_settings
 from backend.app.llm.client import _UNSET, LLMClient, _UnsetType, invoke_chat_json
 from backend.app.models.schemas import (
+    DetectedLanguage,
     GlossaryTerm,
     MinutesDocument,
     PipelineConfig,
@@ -122,15 +123,23 @@ async def run_baseline_minutes(
     num_ctx: int | None = None,
     num_gpu: int | None | _UnsetType = _UNSET,
     num_thread: int | None = None,
+    think: bool | None = None,
+    detected_language: DetectedLanguage | None = None,
 ) -> MinutesDocument:
     """Generate a full ``MinutesDocument`` in a single LLM prompt (baseline for evaluation)."""
     resolved_settings = settings or get_settings()
-    model_name, default_ctx, _ = resolved_settings.resolve_model(
+    model_name, default_ctx, disable_thinking = resolved_settings.resolve_model(
         config.model_profile,
         config.model_name,
     )
     effective_ctx = num_ctx if num_ctx is not None else default_ctx
-    output_lang = resolve_output_language(config.output_language, utterances)
+    effective_think = think if think is not None else (False if disable_thinking else None)
+    if config.output_language in ("pl", "en"):
+        output_lang: Literal["pl", "en"] = config.output_language
+    elif detected_language is not None:
+        output_lang = "en" if detected_language == "en" else "pl"
+    else:
+        output_lang = resolve_output_language(config.output_language, utterances)
     lang_label = "Polish (pl)" if output_lang == "pl" else "English (en)"
 
     # Reserve ~35% of context window for instructions, glossary, and structured JSON output.
@@ -178,6 +187,7 @@ async def run_baseline_minutes(
         num_gpu=num_gpu,
         num_thread=num_thread,
         model=model_name,
+        think=effective_think,
     )
 
     # Ensure top-level document metadata matches the requested meeting, role, and language.

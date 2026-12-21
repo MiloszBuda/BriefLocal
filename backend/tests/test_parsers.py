@@ -538,3 +538,131 @@ class TestLanguageDetection:
         parsed = parse_transcript(raw, filename="bilingual.txt")
         assert parsed.detected_language == "mixed"
         _assert_offset_invariants(parsed)
+
+
+class TestParserAndNormalizerAuditFixes:
+    def test_unknown_speaker_gap_limit_1_5s_and_negative_gap_guard(self) -> None:
+        raw = [
+            RawUtterance(speaker="Unknown", text="Pierwsza kwestia.", start_sec=0.0, end_sec=2.0),
+            # Gap = 1.0s <= 1.5s -> merges
+            RawUtterance(speaker="Unknown", text="Dalszy ciąg.", start_sec=3.0, end_sec=5.0),
+            # Gap = 1.6s > 1.5s -> MUST NOT merge for Unknown
+            RawUtterance(speaker="Unknown", text="Nowy wątek.", start_sec=6.6, end_sec=8.0),
+            # Negative gap (overlapping/out-of-order) -> MUST NOT merge even for named speaker
+            RawUtterance(speaker="Anna", text="Pierwsze zdanie.", start_sec=10.0, end_sec=14.0),
+            RawUtterance(
+                speaker="Anna",
+                text="Nakładające się zdanie.",
+                start_sec=13.5,
+                end_sec=15.0,
+            ),
+        ]
+        parsed = normalize_utterances(raw, source_format="vtt")
+        assert len(parsed.utterances) == 4
+        assert parsed.utterances[0].text == "Pierwsza kwestia. Dalszy ciąg."
+        assert parsed.utterances[1].text == "Nowy wątek."
+        assert parsed.utterances[2].text == "Pierwsze zdanie."
+        assert parsed.utterances[3].text == "Nakładające się zdanie."
+        _assert_offset_invariants(parsed)
+
+    def test_normalizer_caps_merged_words_and_duration(self) -> None:
+        # 3 segments of 100 words each with 0.5s gap -> exceeds 220 words cap after 2nd segment
+        raw_words = [
+            RawUtterance(
+                speaker="Marek",
+                text=" ".join(["słowo"] * 100),
+                start_sec=float(i * 5),
+                end_sec=float(i * 5 + 4.5),
+            )
+            for i in range(3)
+        ]
+        parsed_words = normalize_utterances(raw_words, source_format="vtt")
+        assert len(parsed_words.utterances) == 2
+        assert len(parsed_words.utterances[0].text.split()) == 200
+        assert len(parsed_words.utterances[1].text.split()) == 100
+
+        # Continuous 10s cues from same speaker with 0.5s gap -> caps merged duration at 45s
+        raw_dur = [
+            RawUtterance(
+                speaker="Unknown",
+                text=f"Segment numer {i}.",
+                start_sec=float(i * 10.5),
+                end_sec=float(i * 10.5 + 10.0),
+            )
+            for i in range(6)
+        ]
+        parsed_dur = normalize_utterances(raw_dur, source_format="srt")
+        assert len(parsed_dur.utterances) >= 2
+        for utt in parsed_dur.utterances:
+            assert utt.start_sec is not None and utt.end_sec is not None
+            assert (utt.end_sec - utt.start_sec) <= 45.0
+
+    def test_polish_non_speaker_labels_stay_in_text(self) -> None:
+        raw = (
+            "Decyzja: Wdrażamy nową wersję w piątek.\n\n"
+            "Ryzyko: Brak testów obciążeniowych przed premierą.\n\n"
+            "Cel: Skrócenie czasu odpowiedzi o 30%.\n\n"
+            "Wniosek: Potrzebujemy dodatkowego inżyniera.\n\n"
+            "Zadanie: Sprawdzić konfigurację bazy danych.\n\n"
+            "Priorytet: Stabilizacja systemu płatności.\n\n"
+            "Podsumowanie: Spotkanie zakończone zgodnie z planem."
+        )
+        parsed = parse_transcript(raw, source_format="txt")
+        assert len(parsed.utterances) == 7
+        assert all(u.speaker == "Unknown" for u in parsed.utterances)
+        assert parsed.utterances[0].text.startswith("Decyzja:")
+        assert parsed.utterances[1].text.startswith("Ryzyko:")
+        _assert_offset_invariants(parsed)
+
+    def test_utf16_bom_le_and_be_decoded_before_cp1250(self) -> None:
+        sample = "[00:00:05] Łukasz: Zażółć gęślą jaźń na spotkaniu.\n"
+        for enc in ("utf-16-le", "utf-16-be"):
+            bom = b"\xff\xfe" if enc == "utf-16-le" else b"\xfe\xff"
+            raw_bytes = bom + sample.encode(enc)
+            parsed = parse_transcript(raw_bytes, filename="notes.txt")
+            assert len(parsed.utterances) == 1
+            assert parsed.utterances[0].speaker == "Łukasz"
+            assert "Zażółć gęślą jaźń" in parsed.utterances[0].text
+            _assert_offset_invariants(parsed)
+
+    def test_vtt_cue_id_plus_timing_without_blank_line_stops_payload(self) -> None:
+        vtt = (
+            "WEBVTT\n\n"
+            "cue-1\n"
+            "00:00:01.000 --> 00:00:03.000\n"
+            "<v Anna>Pierwsza wypowiedź.</v>\n"
+            "cue-2\n"
+            "00:00:04.000 --> 00:00:06.000\n"
+            "<v Marek>Druga wypowiedź.</v>\n"
+        )
+        parsed = parse_transcript(vtt, filename="no_blanks.vtt")
+        assert len(parsed.utterances) == 2
+        assert parsed.utterances[0].speaker == "Anna"
+        assert parsed.utterances[0].text == "Pierwsza wypowiedź."
+        assert "cue-2" not in parsed.utterances[0].text
+        assert parsed.utterances[1].speaker == "Marek"
+        assert parsed.utterances[1].text == "Druga wypowiedź."
+        _assert_offset_invariants(parsed)
+
+    def test_docx_merged_table_cells_deduplicated_by_tc(self) -> None:
+        def build(doc: Document) -> None:
+            table = doc.add_table(rows=3, cols=3)
+            # Row 0: header
+            table.cell(0, 0).text = "Timestamp"
+            table.cell(0, 1).text = "Speaker"
+            table.cell(0, 2).text = "Text"
+            # Row 1: horizontally merged section banner across all 3 cells -> single _tc
+            merged_cell = table.cell(1, 0).merge(table.cell(1, 2))
+            merged_cell.text = "Section Banner"
+            # Row 2: normal data row
+            table.cell(2, 0).text = "00:00:10"
+            table.cell(2, 1).text = "Anna"
+            table.cell(2, 2).text = "Zatwierdzamy plan wdrożenia."
+
+        raw_bytes = _make_docx_bytes(build)
+        parsed = parse_transcript(raw_bytes, filename="merged_cells.docx")
+        assert len(parsed.utterances) == 1
+        assert parsed.utterances[0].speaker == "Anna"
+        assert parsed.utterances[0].text == "Zatwierdzamy plan wdrożenia."
+        assert "Section Banner" not in parsed.canonical_text
+        _assert_offset_invariants(parsed)

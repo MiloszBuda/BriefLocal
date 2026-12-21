@@ -223,8 +223,97 @@ def _detect_nvidia_smi() -> tuple[str, int, int | None] | None:
     return best
 
 
+_WINDOWS_DISPLAY_CLASS_REG_PATH = (
+    r"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+)
+
+
+def _parse_registry_vram_bytes(value: Any) -> int | None:
+    """Parse 64-bit ``qwMemorySize`` (REG_QWORD int or little-endian REG_BINARY) into bytes."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, (bytes, bytearray)) and len(value) in (4, 8):
+        parsed = int.from_bytes(value, byteorder="little", signed=False)
+        return parsed if parsed > 0 else None
+    return None
+
+
+def _read_windows_registry_gpu_vram() -> dict[str, int]:
+    """Read 64-bit ``HardwareInformation.qwMemorySize`` from Windows display-adapter registry."""
+    if os.name != "nt":
+        return {}
+    try:
+        import winreg
+    except ImportError:
+        return {}
+
+    vram_by_adapter: dict[str, int] = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _WINDOWS_DISPLAY_CLASS_REG_PATH) as cls_key:
+            idx = 0
+            while True:
+                try:
+                    subkey_name = winreg.EnumKey(cls_key, idx)
+                except OSError:
+                    break
+                idx += 1
+                if not subkey_name.isdigit():
+                    continue
+                try:
+                    with winreg.OpenKey(cls_key, subkey_name) as dev_key:
+                        raw_name = ""
+                        for name_val in ("DriverDesc", "HardwareInformation.AdapterString"):
+                            try:
+                                val, _ = winreg.QueryValueEx(dev_key, name_val)
+                                if isinstance(val, str) and val.strip():
+                                    raw_name = val.strip()
+                                    break
+                            except OSError:
+                                continue
+                        if not raw_name:
+                            continue
+
+                        qw_bytes: int | None = None
+                        for mem_val in (
+                            "HardwareInformation.qwMemorySize",
+                            "HardwareInformation.MemorySize",
+                        ):
+                            try:
+                                raw_mem, _ = winreg.QueryValueEx(dev_key, mem_val)
+                            except OSError:
+                                continue
+                            qw_bytes = _parse_registry_vram_bytes(raw_mem)
+                            if qw_bytes is not None:
+                                break
+                        if qw_bytes is None:
+                            continue
+                        vram_mb = max(1, int(round(float(qw_bytes) / (1024 * 1024))))
+                        norm = _normalize_gpu_name(raw_name)
+                        if norm and vram_mb > vram_by_adapter.get(norm, 0):
+                            vram_by_adapter[norm] = vram_mb
+                except OSError:
+                    continue
+    except OSError:
+        return {}
+    return vram_by_adapter
+
+
+def _lookup_registry_vram_mb(adapter_name: str, reg_vram: dict[str, int]) -> int | None:
+    if not reg_vram:
+        return None
+    norm = _normalize_gpu_name(adapter_name)
+    if norm in reg_vram:
+        return reg_vram[norm]
+    for reg_name, reg_mb in reg_vram.items():
+        if norm and reg_name and (norm in reg_name or reg_name in norm):
+            return reg_mb
+    return None
+
+
 def _detect_windows_cim_gpu() -> tuple[str | None, str | None, int | None, bool] | None:
-    """Fallback GPU adapter detection on Windows via PowerShell ``Win32_VideoController``."""
+    """Fallback GPU adapter detection on Windows via CIM + 64-bit registry ``qwMemorySize``."""
     ps_script = (
         "Get-CimInstance Win32_VideoController "
         "| Select-Object Name, AdapterRAM, AdapterCompatibility "
@@ -244,6 +333,7 @@ def _detect_windows_cim_gpu() -> tuple[str | None, str | None, int | None, bool]
     except json.JSONDecodeError:
         return None
 
+    reg_vram = _read_windows_registry_gpu_vram()
     records = [parsed] if isinstance(parsed, dict) else parsed if isinstance(parsed, list) else []
     candidates: list[tuple[bool, bool, int, str, str | None, int | None, bool]] = []
     for rec in records:
@@ -258,6 +348,9 @@ def _detect_windows_cim_gpu() -> tuple[str | None, str | None, int | None, bool]
         vram_mb: int | None = None
         if isinstance(raw_ram, (int, float)) and raw_ram > 0:
             vram_mb = max(1, int(round(float(raw_ram) / (1024 * 1024))))
+        reg_mb = _lookup_registry_vram_mb(raw_name, reg_vram)
+        if reg_mb is not None and reg_mb > (vram_mb or 0):
+            vram_mb = reg_mb
         integrated = is_integrated_gpu(raw_name, vendor)
         virtual = _is_virtual_adapter(raw_name)
         # Sort priority: non-virtual first, discrete GPU before iGPU, highest VRAM first.
@@ -532,7 +625,7 @@ def resolve_runtime_tuning(
             vram_gb = 8.0
         chat_num_gpu = (
             99
-            if (model_size_gb is None or model_size_gb <= max(5.6, vram_gb - 1.4))
+            if (model_size_gb is None or model_size_gb <= max(3.5, vram_gb - 1.6))
             else None
         )
         embed_num_gpu = (
@@ -554,11 +647,25 @@ def resolve_runtime_tuning(
         )
 
     # gpu_12gb_plus (12 GB+ discrete GPU or Apple Silicon >= 16 GB unified RAM)
+    if hw.tier == "gpu_12gb_plus" and hw.vram_total_mb is not None:
+        vram_gb = hw.vram_total_mb / 1024.0
+    else:
+        vram_gb = 12.0
+    chat_num_gpu = (
+        99
+        if (model_size_gb is None or model_size_gb <= max(4.0, vram_gb - 2.0))
+        else None
+    )
+    embed_num_gpu = (
+        None
+        if (model_size_gb is None or (vram_gb - model_size_gb) >= 2.5)
+        else 0
+    )
     return RuntimeTuning(
         tier="gpu_12gb_plus",
         label=label,
-        chat_num_gpu=99,
-        embed_num_gpu=None,
+        chat_num_gpu=chat_num_gpu,
+        embed_num_gpu=embed_num_gpu,
         chat_num_ctx=8192,
         chunk_target_tokens=1800,
         chat_num_thread=None,

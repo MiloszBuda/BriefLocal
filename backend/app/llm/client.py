@@ -40,6 +40,12 @@ class LLMValidationError(LLMError):
     """Raised when an LLM structured JSON response fails Pydantic validation even after retry."""
 
 
+def has_unclosed_thinking_tag(text: str) -> bool:
+    """Return True if ``text`` contains an opening ``<think>`` without a closing ``</think>``."""
+    stripped_closed = _THINK_BLOCK_RE.sub("", text)
+    return bool(_UNCLOSED_THINK_RE.search(stripped_closed))
+
+
 def strip_thinking_tags(text: str) -> str:
     """Remove ``<think>...</think>`` reasoning blocks emitted by models like Qwen3."""
     cleaned = _THINK_BLOCK_RE.sub("", text)
@@ -50,6 +56,8 @@ def strip_thinking_tags(text: str) -> str:
 def extract_json_payload(text: str) -> str:
     """Strip thinking tags and optional Markdown fences, isolating the JSON payload."""
     cleaned = strip_thinking_tags(text)
+    if not cleaned and has_unclosed_thinking_tag(text):
+        raise ValueError("Response truncated inside an unclosed <think> block.")
     fence_match = _CODE_FENCE_RE.match(cleaned)
     if fence_match:
         cleaned = fence_match.group(1).strip()

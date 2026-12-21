@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import time
 from typing import Any, TypeVar
 from urllib.parse import urlparse
@@ -19,9 +21,11 @@ from .client import (
     LLMValidationError,
     _UnsetType,
     extract_json_payload,
+    has_unclosed_thinking_tag,
     strip_thinking_tags,
 )
 
+logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 
@@ -107,11 +111,12 @@ class OllamaClient:
             await self._client.aclose()
 
     @staticmethod
-    async def _consume_chat_response(response: httpx.Response) -> str:
-        """Consume streamed NDJSON chunks (or a single JSON payload) into message content."""
+    async def _consume_chat_response(response: httpx.Response) -> tuple[str, str | None]:
+        """Consume streamed NDJSON chunks (or single JSON) into ``(content, done_reason)``."""
         parts: list[str] = []
         raw_lines: list[str] = []
         parsed_any_chunk = False
+        done_reason: str | None = None
 
         async for line in response.aiter_lines():
             stripped = line.strip()
@@ -141,6 +146,8 @@ class OllamaClient:
                     parts.append(piece)
 
             if chunk.get("done") is True:
+                raw_reason = chunk.get("done_reason")
+                done_reason = str(raw_reason) if raw_reason is not None else None
                 break
 
         if not parsed_any_chunk and raw_lines:
@@ -158,9 +165,11 @@ class OllamaClient:
             content = message.get("content", "")
             if not isinstance(content, str):
                 raise LLMError(f"Unexpected Ollama /api/chat response shape: {data!r}")
-            return content
+            raw_reason = data.get("done_reason")
+            done_reason = str(raw_reason) if raw_reason is not None else None
+            return content, done_reason
 
-        return "".join(parts)
+        return "".join(parts), done_reason
 
     async def _post_chat(
         self,
@@ -174,7 +183,7 @@ class OllamaClient:
         num_gpu: int | None | _UnsetType = _UNSET,
         num_thread: int | None = None,
         num_predict: int | None = None,
-    ) -> str:
+    ) -> tuple[str, str | None]:
         resolved_num_predict = (
             self.default_num_predict if num_predict is None else num_predict
         )
@@ -213,7 +222,7 @@ class OllamaClient:
             pool=min(10.0, self.timeout_sec),
         )
 
-        async def _stream_once(req_payload: dict[str, Any]) -> tuple[int, str]:
+        async def _stream_once(req_payload: dict[str, Any]) -> tuple[int, str, str | None]:
             async with self._client.stream(
                 "POST",
                 f"{self.base_url}/api/chat",
@@ -223,31 +232,43 @@ class OllamaClient:
                 # Some older models/Ollama builds reject the optional `think` parameter with 400.
                 if response.status_code == 400 and "think" in req_payload:
                     await response.aread()
-                    return 400, ""
+                    return 400, "", None
                 if response.is_error:
                     await response.aread()
                     response.raise_for_status()
-                content = await self._consume_chat_response(response)
-                return response.status_code, content
+                content, done_reason = await self._consume_chat_response(response)
+                return response.status_code, content, done_reason
 
         try:
-            status_code, content = await _stream_once(payload)
+            status_code, content, done_reason = await asyncio.wait_for(
+                _stream_once(payload),
+                timeout=self.timeout_sec,
+            )
             if status_code == 400 and "think" in payload:
                 retry_payload = {k: v for k, v in payload.items() if k != "think"}
-                _, content = await _stream_once(retry_payload)
+                _, content, done_reason = await asyncio.wait_for(
+                    _stream_once(retry_payload),
+                    timeout=self.timeout_sec,
+                )
+        except TimeoutError as exc:
+            raise LLMConnectionError(
+                f"Ollama /api/chat wall-clock timeout ({self.timeout_sec:.1f}s) exceeded "
+                f"for model {model!r} at {self.base_url}"
+            ) from exc
         except httpx.HTTPError as exc:
             raise LLMConnectionError(
                 f"Ollama /api/chat failed for model {model!r} at {self.base_url}: "
                 f"{_format_httpx_error(exc)}"
             ) from exc
 
-        return content
+        return content, done_reason
 
     @staticmethod
     def _should_disable_thinking(model: str, think: bool | None) -> bool | None:
         if think is not None:
             return think
-        if "qwen3" in model.lower():
+        lowered = model.lower()
+        if any(marker in lowered for marker in ("qwen3", "deepseek-r1", "qwq")):
             return False
         return None
 
@@ -270,7 +291,7 @@ class OllamaClient:
         resolved_think = self._should_disable_thinking(resolved_model, think)
         schema = schema_model.model_json_schema()
 
-        raw_content = await self._post_chat(
+        raw_content, done_reason = await self._post_chat(
             messages=messages,
             model=resolved_model,
             temperature=temperature,
@@ -284,12 +305,19 @@ class OllamaClient:
 
         last_error: Exception
         try:
+            if done_reason == "length":
+                raise ValueError(
+                    "Ollama /api/chat response truncated at num_predict limit "
+                    "(done_reason='length')."
+                )
             return self._parse_schema(raw_content, schema_model)
         except (ValidationError, json.JSONDecodeError, ValueError) as exc:
             last_error = exc
 
         # 1 automatic JSON-repair retry with deterministic temperature=0.0
         # Keep the failed response snippet bounded so repair never overflows a 4K context window.
+        unclosed_think = has_unclosed_thinking_tag(raw_content)
+        repair_think = False if (unclosed_think and resolved_think is not True) else resolved_think
         snippet = (
             raw_content
             if len(raw_content) <= 1200
@@ -310,18 +338,24 @@ class OllamaClient:
                 ),
             },
         ]
-        repaired_content = await self._post_chat(
+        self.chat_json_calls += 1
+        repaired_content, repaired_done_reason = await self._post_chat(
             messages=repair_messages,
             model=resolved_model,
             temperature=0.0,
             num_ctx=resolved_ctx,
             json_schema=schema,
-            think=resolved_think,
+            think=repair_think,
             num_gpu=num_gpu,
             num_thread=num_thread,
             num_predict=num_predict,
         )
         try:
+            if repaired_done_reason == "length":
+                raise ValueError(
+                    "Ollama /api/chat repair response truncated at num_predict limit "
+                    "(done_reason='length')."
+                )
             return self._parse_schema(repaired_content, schema_model)
         except (ValidationError, json.JSONDecodeError, ValueError) as retry_exc:
             raise LLMValidationError(
@@ -351,7 +385,7 @@ class OllamaClient:
         resolved_model = model or self.default_model
         resolved_ctx = num_ctx or self.default_num_ctx
         resolved_think = self._should_disable_thinking(resolved_model, think)
-        raw = await self._post_chat(
+        raw, done_reason = await self._post_chat(
             messages=messages,
             model=resolved_model,
             temperature=temperature,
@@ -362,6 +396,11 @@ class OllamaClient:
             num_thread=num_thread,
             num_predict=num_predict,
         )
+        if done_reason == "length":
+            logger.warning(
+                "Ollama /api/chat text response truncated (done_reason='length') for model %s",
+                resolved_model,
+            )
         return strip_thinking_tags(raw)
 
     async def embed_batch(

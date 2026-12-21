@@ -24,6 +24,7 @@ from backend.app.models.schemas import (
 
 from .extractor import (
     _normalize_optional_str,
+    _select_relevant_sentences,
     extract_action_owner_and_deadline,
     require_all_properties_in_schema,
 )
@@ -149,7 +150,39 @@ _PL_COMMON_WORDS = frozenset(
     }
 )
 
-_EN_BOILERPLATE_WORDS = frozenset(
+_EN_META_BOILERPLATE_WORDS = frozenset(
+    {
+        "summary",
+        "meeting",
+        "facts",
+        "decisions",
+        "items",
+        "highlights",
+        "outcomes",
+        "sentences",
+        "capturing",
+        "tailored",
+        "remaining",
+        "stated",
+        "placed",
+        "target",
+        "role",
+        "section",
+        "sections",
+        "provided",
+        "bullets",
+        "bullet",
+        "discussion",
+        "covers",
+        "overview",
+        "placeholder",
+        "template",
+        "instructions",
+        "schema",
+    }
+)
+
+_EN_BOILERPLATE_WORDS = _EN_META_BOILERPLATE_WORDS | frozenset(
     {
         "the",
         "and",
@@ -172,26 +205,6 @@ _EN_BOILERPLATE_WORDS = frozenset(
         "or",
         "into",
         "about",
-        "summary",
-        "meeting",
-        "facts",
-        "decisions",
-        "items",
-        "highlights",
-        "outcomes",
-        "sentences",
-        "capturing",
-        "tailored",
-        "remaining",
-        "stated",
-        "placed",
-        "target",
-        "role",
-        "section",
-        "sections",
-        "provided",
-        "bullets",
-        "bullet",
     }
 )
 
@@ -296,8 +309,9 @@ def _is_prompt_echo_or_placeholder(
         words = _WORD_RE.findall(lowered)
         if len(words) >= 5 and not _PL_DIACRITICS_RE.search(cleaned):
             pl_hits = sum(1 for w in words if w in _PL_COMMON_WORDS)
+            en_meta_hits = sum(1 for w in words if w in _EN_META_BOILERPLATE_WORDS)
             en_hits = sum(1 for w in words if w in _EN_BOILERPLATE_WORDS)
-            if pl_hits == 0 and en_hits >= 3:
+            if pl_hits == 0 and en_meta_hits >= 2 and en_hits >= 3:
                 return True
 
     return False
@@ -543,10 +557,14 @@ def _infer_action_fields(
     if resolved_owner is not None and resolved_deadline is not None:
         return resolved_owner, resolved_deadline
 
+    primary_text = next((t for t in texts if t and t.strip()), "")
     for text in texts:
         if not text:
             continue
-        inferred_owner, inferred_deadline = extract_action_owner_and_deadline(text)
+        inferred_owner, inferred_deadline = extract_action_owner_and_deadline(
+            text,
+            known_owner=resolved_owner,
+        )
         resolved_owner = resolved_owner or inferred_owner
         resolved_deadline = resolved_deadline or inferred_deadline
         if resolved_owner is not None and resolved_deadline is not None:
@@ -555,7 +573,13 @@ def _infer_action_fields(
     for quote in quotes:
         if not quote:
             continue
-        inferred_owner, inferred_deadline = extract_action_owner_and_deadline(quote)
+        scoped_quote = _select_relevant_sentences(quote, resolved_owner, primary_text)
+        if not scoped_quote:
+            continue
+        inferred_owner, inferred_deadline = extract_action_owner_and_deadline(
+            scoped_quote,
+            known_owner=resolved_owner,
+        )
         resolved_owner = resolved_owner or inferred_owner
         resolved_deadline = resolved_deadline or inferred_deadline
         if resolved_owner is not None and resolved_deadline is not None:

@@ -373,8 +373,12 @@ def test_resolve_runtime_tuning_all_four_tiers() -> None:
         ram_total_gb=16.0,
         cpu_cores=12,
     )
+    t_6gb_4b = resolve_runtime_tuning("gpu_6_8gb", hw_6gb, model_size_gb=2.5)
+    assert t_6gb_4b.chat_num_gpu == 99  # 2.5 <= max(3.5, 6.0 - 1.6 = 4.4)
+    assert t_6gb_4b.embed_num_gpu is None  # 6.0 - 2.5 = 3.5 >= 2.5
+
     t_6gb_7b = resolve_runtime_tuning("gpu_6_8gb", hw_6gb, model_size_gb=4.5)
-    assert t_6gb_7b.chat_num_gpu == 99  # 4.5 <= max(5.6, 4.6)
+    assert t_6gb_7b.chat_num_gpu is None  # 4.5 > max(3.5, 6.0 - 1.6 = 4.4) -> no 6 GB OOM!
     assert t_6gb_7b.embed_num_gpu == 0  # 6.0 - 4.5 = 1.5 < 2.5 -> CPU (zero eviction!)
 
     # Manual override to gpu_6_8gb on a 4 GB card assumes 8.0 GB VRAM
@@ -382,7 +386,7 @@ def test_resolve_runtime_tuning_all_four_tiers() -> None:
     assert t_override_8gb.chat_num_gpu == 99
     assert t_override_8gb.embed_num_gpu is None
 
-    # Tier 4: gpu_12gb_plus
+    # Tier 4: gpu_12gb_plus (gated on model_size_gb <= vram_gb - 2.0)
     hw_12gb = DetectedHardware(
         tier="gpu_12gb_plus",
         gpu_name="NVIDIA GeForce RTX 4070",
@@ -399,6 +403,10 @@ def test_resolve_runtime_tuning_all_four_tiers() -> None:
     assert t_12gb.recommended_model_profile == "quality_8b"
     assert t_12gb.recommended_speed_mode == "thorough"
     assert t_12gb.recommended_asr_profile == "large-v3-turbo"
+
+    t_12gb_huge = resolve_runtime_tuning("gpu_12gb_plus", hw_12gb, model_size_gb=15.0)
+    assert t_12gb_huge.chat_num_gpu is None  # 15.0 > 12.0 - 2.0 = 10.0
+    assert t_12gb_huge.embed_num_gpu == 0
 
 
 # ---------------------------------------------------------------------------
@@ -735,7 +743,8 @@ async def test_orchestrator_applies_dynamic_hardware_tuning_without_restart(
         for e in cpu_chats
     )
 
-    # 4. Live override to gpu_12gb_plus: chat_num_gpu=99, embed_num_gpu=None (GPU), num_ctx=8192
+    # 4. Live override to gpu_12gb_plus: chat_num_gpu=99, embed_num_gpu=None (GPU),
+    # num_ctx capped at min(tuning.chat_num_ctx=8192, profile.num_ctx=6144) == 6144
     app_settings.set(HARDWARE_OVERRIDE_SETTING_KEY, "gpu_12gb_plus")
     llm.call_log.clear()
     run_12gb = await orchestrator.run_meeting_minutes(
@@ -746,10 +755,18 @@ async def test_orchestrator_applies_dynamic_hardware_tuning_without_restart(
     assert run_12gb.metrics["hardware_tier"] == "gpu_12gb_plus"
     assert run_12gb.metrics["chat_num_gpu"] == 99
     assert run_12gb.metrics["embed_num_gpu"] is None
-    assert run_12gb.metrics["chat_num_ctx"] == 8192
+    assert run_12gb.metrics["chat_num_ctx"] == 6144
     gpu12_embeds = [e for e in llm.call_log if e["method"] == "embed_batch"]
     assert gpu12_embeds
     assert all(e["num_gpu"] is None and e["num_gpu_explicit"] is True for e in gpu12_embeds)
+
+    # 5. polish_7b (profile_num_ctx=4096) on gpu_12gb_plus stays capped at 4096
+    run_bielik = await orchestrator.run_meeting_minutes(
+        meeting.id,
+        "preset-dev",
+        cfg_4b.model_copy(update={"model_profile": "polish_7b", "force_reextract": True}),
+    )
+    assert run_bielik.metrics["chat_num_ctx"] == 4096
 
 
 def test_build_hardware_status_handles_invalid_override_gracefully() -> None:
@@ -764,3 +781,147 @@ def test_build_hardware_status_handles_invalid_override_gracefully() -> None:
     status = build_hardware_status(hw, "invalid_value")
     assert status.override == "auto"
     assert status.effective_tier == "gpu_4gb"
+
+
+def test_windows_registry_qw_memory_size_overrides_uint32_overflow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.app.hardware import _parse_registry_vram_bytes
+
+    sixteen_gb_bytes = 16 * 1024**3
+    assert _parse_registry_vram_bytes(sixteen_gb_bytes) == sixteen_gb_bytes
+    assert (
+        _parse_registry_vram_bytes(sixteen_gb_bytes.to_bytes(8, byteorder="little"))
+        == sixteen_gb_bytes
+    )
+    assert _parse_registry_vram_bytes(0) is None
+
+    monkeypatch.setattr("backend.app.hardware.platform.system", lambda: "Windows")
+    monkeypatch.setattr("backend.app.hardware.platform.machine", lambda: "AMD64")
+    monkeypatch.setattr("backend.app.hardware._detect_ram_total_gb", lambda: 32.0)
+    monkeypatch.setattr("backend.app.hardware._detect_cpu_cores", lambda: 16)
+    monkeypatch.setattr("backend.app.hardware._detect_nvidia_smi", lambda: None)
+    monkeypatch.setattr(
+        "backend.app.hardware._read_windows_registry_gpu_vram",
+        lambda: {"amd radeon rx 7800 xt": 16384},
+    )
+
+    # Win32_VideoController.AdapterRAM overflows uint32 and caps at ~4095 MB (4293918720 bytes)
+    cim_payload = json.dumps(
+        {
+            "Name": "AMD Radeon RX 7800 XT",
+            "AdapterRAM": 4293918720,
+            "AdapterCompatibility": "Advanced Micro Devices, Inc.",
+        }
+    )
+    monkeypatch.setattr(
+        "backend.app.hardware.subprocess.run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, stdout=cim_payload, stderr=""),
+    )
+
+    hw = detect_hardware()
+    assert hw.vram_total_mb == 16384
+    assert hw.tier == "gpu_12gb_plus"
+
+
+@pytest.mark.asyncio
+async def test_ollama_client_truncation_unclosed_think_repair_count_timeout_and_models() -> None:
+    import asyncio
+
+    from pydantic import BaseModel
+
+    from backend.app.llm.client import LLMConnectionError
+
+    class _SimpleResp(BaseModel):
+        answer: str
+
+    # 1) _should_disable_thinking includes qwen3, deepseek-r1, qwq
+    assert OllamaClient._should_disable_thinking("qwen3:4b", None) is False
+    assert OllamaClient._should_disable_thinking("deepseek-r1:8b", None) is False
+    assert OllamaClient._should_disable_thinking("qwq:32b", None) is False
+    assert OllamaClient._should_disable_thinking("bielik-7b", None) is None
+
+    # 2) done_reason == "length" triggers 1-shot repair AND increments chat_json_calls to 2
+    calls = 0
+
+    def _trunc_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "message": {"role": "assistant", "content": '{"answer": "cut'},
+                    "done": True,
+                    "done_reason": "length",
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "message": {"role": "assistant", "content": '{"answer": "ok"}'},
+                "done": True,
+                "done_reason": "stop",
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_trunc_handler)) as hc:
+        client = OllamaClient(base_url="http://127.0.0.1:11434", http_client=hc)
+        res = await client.chat_json([{"role": "user", "content": "hi"}], _SimpleResp)
+        assert res.answer == "ok"
+        assert client.chat_json_calls == 2
+
+    # 3) Unclosed <think> truncation triggers repair cleanly with think=False
+    think_bodies: list[dict[str, Any]] = []
+
+    def _unclosed_think_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        think_bodies.append(body)
+        if len(think_bodies) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "message": {"role": "assistant", "content": "<think>still reasoning..."},
+                    "done": True,
+                    "done_reason": "stop",
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "message": {"role": "assistant", "content": '{"answer": "fixed"}'},
+                "done": True,
+                "done_reason": "stop",
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_unclosed_think_handler)) as hc:
+        client = OllamaClient(
+            base_url="http://127.0.0.1:11434",
+            default_model="custom-reasoner",
+            http_client=hc,
+        )
+        res2 = await client.chat_json([{"role": "user", "content": "hi"}], _SimpleResp)
+        assert res2.answer == "fixed"
+        assert client.chat_json_calls == 2
+        assert think_bodies[1].get("think") is False
+
+    # 4) Wall-clock stream timeout raises LLMConnectionError
+    class _SlowStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"message":{"content":"a"},"done":false}\n'
+            await asyncio.sleep(0.5)
+            yield b'{"message":{"content":"b"},"done":true}\n'
+
+    async def _slow_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_SlowStream())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_slow_handler)) as hc:
+        client = OllamaClient(
+            base_url="http://127.0.0.1:11434",
+            timeout_sec=0.05,
+            stream_read_timeout_sec=10.0,
+            http_client=hc,
+        )
+        with pytest.raises(LLMConnectionError, match="wall-clock timeout"):
+            await client.chat_text([{"role": "user", "content": "hi"}])

@@ -12,9 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.app.llm.client import LLMClient, invoke_chat_json
 from backend.app.models.schemas import Chunk, ExtractedFact, FactType, GlossaryTerm
 
-_CODE_CLEAN_RE = re.compile(r"U\d{3,4}", flags=re.IGNORECASE)
+_CODE_CLEAN_RE = re.compile(r"U\d{3,5}", flags=re.IGNORECASE)
 _CHUNK_LINE_RE = re.compile(
-    r"^\[(U\d{3,4})\]\s*(?:\[\d{2}:\d{2}:\d{2}\]\s*)?([^:\n]{1,80}?)\s*:\s*(.+)$",
+    r"^\[(U\d{3,5})\]\s*(?:\[\d{2}:\d{2}:\d{2}\]\s*)?([^:\n]{1,80}?)\s*:\s*(.+)$",
     flags=re.IGNORECASE,
 )
 
@@ -86,6 +86,25 @@ _NON_OWNER_STARTERS = frozenset(
         "pgbouncer",
         "blik",
         "postgresql",
+        "kto",
+        "ktoś",
+        "ktos",
+        "czy",
+        "kiedy",
+        "jak",
+        "co",
+        "gdzie",
+        "wszyscy",
+        "nikt",
+        "who",
+        "what",
+        "when",
+        "where",
+        "someone",
+        "anyone",
+        "everybody",
+        "everyone",
+        "nobody",
     }
 )
 
@@ -119,18 +138,28 @@ _OWNER_BEFORE_VERB_RE = re.compile(
 )
 
 _FIRST_PERSON_COMMIT_RE = re.compile(
-    r"\b(?:wyślę|prześlę|przygotuję|ustalę|wdrożę|włączę|dodam|zaktualizuję|"
-    r"sprawdzę|zweryfikuję|dostarczę|zorganizuję|napiszę|opracuję|utworzę|"
-    r"skonfiguruję|przetestuję|naprawię|zrobię|ogarnę|zajmę\s+się|przekażę|"
-    r"muszę|potrzebuję|wezmę|"
+    r"\b(?:wyślę|wysle|prześlę|przesle|podeślę|podesle|przygotuję|ustalę|ustale|"
+    r"wdrożę|wdroze|włączę|wlacze|dodam|zaktualizuję|sprawdzę|sprawdze|zweryfikuję|"
+    r"dostarczę|dostarcze|zorganizuję|napiszę|napisze|opracuję|utworzę|utworze|"
+    r"skonfiguruję|przetestuję|naprawię|naprawie|zrobię|zrobie|ogarnę|ogarne|"
+    r"zajmę\s+się|zajme\s+sie|przekażę|przekaze|muszę|musze|potrzebuję|wezmę|wezme|"
+    r"biorę|biore|porozmawiam|dowiozę|dowioze|umówię|umowie|skontaktuję\s+się|"
+    r"zamknę|zamkne|spiszę|spisze|rozpiszę|rozpisze|wystawię|wystawie|"
+    r"wyjaśnię|wyjasnie|dopilnuję|założę|zaloze|przejrzę|przejrze|poprawię|poprawie|"
+    r"odezwę\s+się|odezwe\s+sie|wrzucę|wrzuce|zadbam|dam\s+zna[ćc]|"
     r"i\s+will|i'll|i\s+need\s+to|i\s+have\s+to|i'm\s+going\s+to|i\s+am\s+going\s+to)\b",
     flags=re.IGNORECASE,
 )
 
 _PL_WEEKDAYS = (
-    r"poniedziałku|poniedziałkiem|wtorku|wtorkiem|środy|srody|środą|"
+    r"poniedziałku|poniedziałkiem|poniedzialku|poniedzialkiem|"
+    r"wtorku|wtorkiem|środy|srody|środą|sroda|"
     r"czwartku|czwartkiem|piątku|piatku|piątkiem|piatkiem|"
-    r"soboty|sobotą|niedzieli|niedzielą|weekendu|weekendem"
+    r"soboty|sobotą|sobota|niedzieli|niedzielą|niedziela|weekendu|weekendem"
+)
+_PL_WEEKDAYS_ACC = (
+    r"poniedziałek|poniedzialek|wtorek|środę|srode|czwartek|"
+    r"piątek|piatek|sobotę|sobote|niedzielę|niedziele"
 )
 _PL_MONTHS = (
     r"stycznia|lutego|marca|kwietnia|maja|czerwca|lipca|sierpnia|"
@@ -143,50 +172,77 @@ _EN_MONTHS = (
 )
 
 _DEADLINE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # Polish: "do jutra do 12:00", "do jutra", "na jutro", "do dziś do 16:00"
+    # 1. Explicit Polish weekday + calendar date ("do czwartku 10 października")
+    re.compile(
+        rf"\b(?:do|przed|na)\s+(?:{_PL_WEEKDAYS})"
+        rf"(?:,?\s+\d{{1,2}}\s+(?:{_PL_MONTHS})(?:\s+\d{{4}})?|"
+        r",?\s+\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?)"
+        r"(?:\s+(?:do\s+)?(?:godz\.?\s*)?\d{1,2}:\d{2})?\b",
+        flags=re.IGNORECASE,
+    ),
+    # 2. Explicit Polish calendar date / quarter ("do 5 maja", "na 10.10", "do 2025-10-15", "do Q4")
+    re.compile(
+        rf"\b(?:do|przed|na)\s+(?:\d{{1,2}}\s+(?:{_PL_MONTHS})(?:\s+\d{{4}})?|"
+        r"\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?|"
+        r"Q[1-4](?:\s+\d{4})?)"
+        r"(?:\s+(?:do\s+)?(?:godz\.?\s*)?\d{1,2}:\d{2})?\b",
+        flags=re.IGNORECASE,
+    ),
+    # 3. Polish "w piątek" / "we wtorek" (+ optional date/time)
+    re.compile(
+        rf"\b(?:w|we)\s+(?:{_PL_WEEKDAYS_ACC})"
+        rf"(?:,?\s+\d{{1,2}}\s+(?:{_PL_MONTHS})(?:\s+\d{{4}})?)?"
+        r"(?:\s+(?:o|do)\s+(?:godz\.?\s*)?\d{1,2}:\d{2})?\b",
+        flags=re.IGNORECASE,
+    ),
+    # 4. Polish "do czwartku", "przed piątkiem", "do poniedziałku do 15:00"
+    re.compile(
+        rf"\b(?:do|przed|na)\s+(?:{_PL_WEEKDAYS})"
+        r"(?:\s+(?:do\s+)?(?:godz\.?\s*)?\d{1,2}:\d{2})?\b",
+        flags=re.IGNORECASE,
+    ),
+    # 5. Polish: "do końca tygodnia / dnia / miesiąca / sprintu / Q3"
+    re.compile(
+        r"\b(?:do|przed|na)\s+końca\s+(?:dnia|tygodnia|miesiąca|miesiaca|kwartału|kwartalu|roku|sprintu|Q[1-4])\b",
+        flags=re.IGNORECASE,
+    ),
+    # 6. Polish duration deadline: "w ciągu 2 dni"
+    re.compile(
+        r"\bw\s+ciągu\s+\d+\s+(?:dni|dnia|godzin|tygodni)\b",
+        flags=re.IGNORECASE,
+    ),
+    # 7. English explicit/weekday deadlines ("by Friday at 5pm", "by Oct 15", "by 2025-10-15")
+    re.compile(
+        r"\b(?:by|before|until|due)\s+(?:"
+        r"EOD|EOW|end\s+of\s+(?:day|week|month|quarter|sprint|Q[1-4])|"
+        rf"(?:{_EN_WEEKDAYS})(?:,?\s+(?:(?:{_EN_MONTHS})\s+\d{{1,2}}(?:st|nd|rd|th)?|"
+        rf"\d{{1,2}}\s+(?:{_EN_MONTHS})))?|"
+        rf"(?:{_EN_MONTHS})\s+\d{{1,2}}(?:st|nd|rd|th)?|"
+        rf"\d{{1,2}}\s+(?:{_EN_MONTHS})|"
+        r"\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?|"
+        r"tomorrow|today"
+        r")(?:\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?\b",
+        flags=re.IGNORECASE,
+    ),
+    # 8. Bare explicit calendar date ("5 maja", "15 października 2025", "May 5", "5 May")
+    re.compile(
+        rf"\b(?:\d{{1,2}}\s+(?:{_PL_MONTHS})(?:\s+\d{{4}})?|"
+        rf"(?:{_EN_MONTHS})\s+\d{{1,2}}(?:st|nd|rd|th)?(?:\s+\d{{4}})?|"
+        rf"\d{{1,2}}\s+(?:{_EN_MONTHS})(?:\s+\d{{4}})?)\b",
+        flags=re.IGNORECASE,
+    ),
+    # 9. Polish relative day with preposition: "do jutra do 12:00", "do jutra", "na jutro"
     re.compile(
         r"\b(?:do|przed|na)\s+(?:jutra|jutro|dzisiaj|dziś|dzis)"
         r"(?:\s+(?:do\s+)?(?:godz\.?\s*)?\d{1,2}(?::\d{2})?)?\b",
         flags=re.IGNORECASE,
     ),
-    # Polish: "do czwartku 10 października", "przed piątkiem", "do poniedziałku do 15:00"
+    # 10. Polish bare time with preposition ("do 12:00", "do godz. 15:30")
     re.compile(
-        rf"\b(?:do|przed|na)\s+(?:{_PL_WEEKDAYS})"
-        rf"(?:,?\s+\d{{1,2}}\s+(?:{_PL_MONTHS})(?:\s+\d{{4}})?|"
-        r",?\s+\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?)?"
-        r"(?:\s+(?:do\s+)?(?:godz\.?\s*)?\d{1,2}:\d{2})?\b",
+        r"\b(?:do|przed|na)\s+(?:godz\.?\s*)?\d{1,2}:\d{2}\b",
         flags=re.IGNORECASE,
     ),
-    # Polish: "do końca tygodnia / dnia / miesiąca / sprintu / Q3"
-    re.compile(
-        r"\b(?:do|przed|na)\s+końca\s+(?:dnia|tygodnia|miesiąca|miesiaca|kwartału|kwartalu|roku|sprintu|Q[1-4])\b",
-        flags=re.IGNORECASE,
-    ),
-    # Polish: "do 15 października", "na 10.10", "do 2025-10-15", "do 12:00", "do Q4"
-    re.compile(
-        rf"\b(?:do|przed|na)\s+(?:\d{{1,2}}\s+(?:{_PL_MONTHS})(?:\s+\d{{4}})?|"
-        r"\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?|"
-        r"(?:godz\.?\s*)?\d{1,2}:\d{2}|Q[1-4](?:\s+\d{4})?)\b",
-        flags=re.IGNORECASE,
-    ),
-    # Polish duration deadline: "w ciągu 2 dni"
-    re.compile(
-        r"\bw\s+ciągu\s+\d+\s+(?:dni|dnia|godzin|tygodni)\b",
-        flags=re.IGNORECASE,
-    ),
-    # English: "by Friday at 5pm", "by tomorrow 12:00", "before Monday", "by Oct 15", "by EOD"
-    re.compile(
-        r"\b(?:by|before|until|due)\s+(?:"
-        r"tomorrow|today|EOD|EOW|end\s+of\s+(?:day|week|month|quarter|sprint|Q[1-4])|"
-        rf"(?:{_EN_WEEKDAYS})(?:,?\s+(?:(?:{_EN_MONTHS})\s+\d{{1,2}}(?:st|nd|rd|th)?|"
-        rf"\d{{1,2}}\s+(?:{_EN_MONTHS})))?|"
-        rf"(?:{_EN_MONTHS})\s+\d{{1,2}}(?:st|nd|rd|th)?|"
-        rf"\d{{1,2}}\s+(?:{_EN_MONTHS})|"
-        r"\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?"
-        r")(?:\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?\b",
-        flags=re.IGNORECASE,
-    ),
-    # Standalone PL/EN relative day fallback: "dziś", "dzisiaj", "jutro", "today", "tomorrow"
+    # 11. Standalone PL/EN relative day fallback: "dziś", "dzisiaj", "jutro", "today", "tomorrow"
     re.compile(
         r"\b(?:dziś|dzis|dzisiaj|jutro|today|tomorrow)"
         r"(?:\s+(?:do\s+)?(?:godz\.?\s*)?\d{1,2}(?::\d{2})?)?\b",
@@ -728,8 +784,11 @@ def extract_action_owner_and_deadline(
 ) -> tuple[str | None, str | None]:
     """Conservatively infer missing action_item ``owner`` and ``deadline`` from text/quote."""
     owner: str | None = known_owner
+    scoped_utt_no_owner = _select_relevant_sentences(utterance_text, None, content)
     if owner is None:
-        for source in (content, quote):
+        for source in (content, quote, scoped_utt_no_owner):
+            if not source:
+                continue
             owner = _extract_owner_from_text(source)
             if owner:
                 break
@@ -737,8 +796,7 @@ def extract_action_owner_and_deadline(
     if owner is None and speaker:
         clean_speaker = _normalize_optional_str(speaker)
         if clean_speaker and clean_speaker.lower() not in {"unknown", "nieznany", "speaker"}:
-            scoped_utt = _select_relevant_sentences(utterance_text, None, content)
-            check_first_person = f"{content} {scoped_utt or quote}"
+            check_first_person = f"{content} {scoped_utt_no_owner or quote}"
             if _FIRST_PERSON_COMMIT_RE.search(check_first_person):
                 owner = clean_speaker
 
@@ -754,6 +812,100 @@ def extract_action_owner_and_deadline(
                 break
 
     return owner, deadline
+
+
+def postprocess_raw_fact(
+    raw: RawExtractedFact,
+    *,
+    chunk: Chunk,
+    idx: int,
+    valid_codes: set[str],
+    chunk_speakers: dict[str, tuple[str, str]],
+    glossary: list[GlossaryTerm],
+    scope: str = "base",
+    role_hash: str | None = None,
+    id_prefix: str = "fact",
+) -> ExtractedFact | None:
+    """Validate, clean, and ground a single ``RawExtractedFact`` across all cited codes."""
+    raw_content = raw.content.strip()
+    if not raw_content:
+        return None
+    codes = sanitize_utterance_codes(raw.utterance_codes, valid_codes)
+    if not codes:
+        return None
+
+    cited_entries = [chunk_speakers[c] for c in codes if c in chunk_speakers]
+    combined_utt_text = " ".join(text for _, text in cited_entries if text)
+    quote = build_deterministic_quote(codes, chunk_speakers)
+    content = _expand_terse_fragment(raw_content, quote, utterance_text=combined_utt_text)
+
+    if raw.fact_type == "metric" and _has_ungrounded_metric_number(content, chunk.text):
+        # Drop hallucinated metric figures not grounded anywhere in the source chunk.
+        return None
+    if raw.fact_type == "decision":
+        content = _strip_decision_prefix(content)
+
+    owner = _normalize_optional_str(raw.owner)
+    deadline = _normalize_optional_str(raw.deadline)
+    cited_source_text = combined_utt_text or chunk.text
+    content, deadline = _sanitize_invented_years(content, deadline, cited_source_text)
+    if raw.fact_type == "decision":
+        deadline = _clear_conflicting_decision_deadline(content, deadline)
+
+    if raw.fact_type == "action_item" and (owner is None or deadline is None):
+        unique_speakers = list(dict.fromkeys(sp for sp, _ in cited_entries if sp))
+        single_speaker = unique_speakers[0] if len(unique_speakers) == 1 else None
+        inferred_owner, inferred_deadline = extract_action_owner_and_deadline(
+            content,
+            quote,
+            speaker=single_speaker,
+            utterance_text=combined_utt_text,
+            known_owner=owner,
+        )
+        owner = owner or inferred_owner
+        if deadline is None and inferred_deadline is not None:
+            _, inferred_deadline = _sanitize_invented_years(
+                "", inferred_deadline, cited_source_text
+            )
+            deadline = inferred_deadline
+
+        # When multiple utterances/speakers are cited (e.g. Q+A pair), inspect each
+        # cited entry individually so a 1st-person commitment in codes[1..] still resolves.
+        if (owner is None or deadline is None) and len(cited_entries) > 1:
+            for sp, txt in cited_entries:
+                entry_owner, entry_deadline = extract_action_owner_and_deadline(
+                    content,
+                    "",
+                    speaker=sp,
+                    utterance_text=txt,
+                    known_owner=owner,
+                )
+                if owner is None and entry_owner is not None:
+                    owner = entry_owner
+                if deadline is None and entry_deadline is not None:
+                    _, entry_deadline = _sanitize_invented_years(
+                        "", entry_deadline, cited_source_text
+                    )
+                    if entry_deadline is not None:
+                        deadline = entry_deadline
+                if owner is not None and deadline is not None:
+                    break
+
+    content = _clean_first_person_phrasing(content)
+    importance = max(0.0, min(1.0, float(raw.base_global_importance)))
+    return ExtractedFact(
+        id=f"{id_prefix}-c{chunk.chunk_index}-{idx:02d}-{uuid.uuid4().hex[:8]}",
+        scope=scope,  # type: ignore[arg-type]
+        role_hash=role_hash,
+        fact_type=raw.fact_type,
+        content=content,
+        owner=owner,
+        deadline=deadline,
+        topic_tags=infer_glossary_topic_tags(content, glossary),
+        utterance_codes=codes,
+        quote=quote,
+        base_global_importance=importance,
+    )
 
 
 def _expand_terse_fragment(content: str, quote: str, utterance_text: str = "") -> str:
@@ -828,6 +980,7 @@ async def extract_chunk_facts(
     num_ctx: int = 4096,
     num_gpu: int | None = None,
     num_thread: int | None = None,
+    think: bool | None = None,
 ) -> list[ExtractedFact]:
     """Extract role-agnostic structured facts from a single transcript chunk."""
     if not chunk.text.strip() or not chunk.utterance_codes:
@@ -840,16 +993,16 @@ async def extract_chunk_facts(
 
     system_prompt = (
         "You are a precision meeting fact extractor.\n"
-        "Extract 6-9 rich, self-contained, consolidated facts from dense transcript chunks "
-        "(fewer only if the chunk is short or sparse; never exceed 12 facts) regardless of any "
+        "Extract 8-12 rich, self-contained, consolidated facts from dense transcript chunks "
+        "(fewer only if the chunk is short or sparse; never exceed 15 facts) regardless of any "
         "specific job role (the transcript may be Polish, English, or mixed Ponglish).\n"
         "Fact types:\n"
         "- `decision`: ONLY agreed or approved team decisions, release commitments, scope cuts "
         "or deferrals/out-of-scope rulings (e.g. freezing a feature, postponing a DB upgrade or "
         "compliance work to a later quarter), frontend/backend scope allocations, approved process "
         "rules (e.g. bug-triage rotation), or approved budget/negotiation stances (e.g. approved "
-        "contractor/cloud budget or SLA ceiling). NEVER classify raw client requirements, contract "
-        "values, competitor offers, or risk warnings as `decision`! Do NOT prefix content with "
+        "contractor/cloud budget or SLA ceiling). Do NOT classify raw client requirements, "
+        "contract values, competitor offers, or risk warnings as `decision`. Do NOT prefix "
         "'Decyzja:' or 'Decision:'. Only set `deadline` if that exact decision has a deadline "
         "matching its text.\n"
         "- `action_item`: concrete task assigned to an owner. For EVERY `action_item`, ALWAYS "
@@ -858,12 +1011,10 @@ async def extract_chunk_facts(
         "(ONLY the deadline belonging specifically to that person's task, never another person's "
         "deadline from the same summary utterance); set JSON null ONLY when genuinely absent "
         "(NEVER write 'nieokreślony', 'brak terminu', 'unknown', or 'TBD').\n"
-        "- `risk`: ONLY genuine business, delivery, staffing, legal, security, SLA, or technical "
-        "risks, production incidents/outages, external dependencies, blockers, or critical bugs. "
-        "NEVER classify pure effort estimations (e.g. 'takes 2 weeks / 1 sprint / 3 weeks'), "
-        "raw client feature requests, competitor pricing, or negotiation tactics as `risk` — put "
-        "effort estimations, client requirements, competitor pricing, and negotiation tactics in "
-        "`metric` or `discussion_point`.\n"
+        "- `risk`: genuine business, delivery, staffing, legal, security, SLA, commercial, or "
+        "technical risks, production incidents/outages, external dependencies, blockers, critical "
+        "bugs, or competitive threats (prefer `metric` or `discussion_point` for neutral effort "
+        "estimations or routine feature requests that do not pose a threat).\n"
         "- `open_question`: unresolved question needing follow-up or future decision.\n"
         "- `metric`: concrete business, product, or technical numbers/KPIs (revenue/MRR, contract "
         "and upsell values, competitor price gaps, churn %, SLA %, latency/req/s, UX drop-off %, "
@@ -897,7 +1048,9 @@ async def extract_chunk_facts(
         "- NEVER invent calendar years (like 2023, 2024, 2025) or ISO dates (YYYY-MM-DD) that do "
         "NOT appear verbatim in the transcript; keep relative dates verbatim (e.g. 'Q1 przyszłego "
         "roku', 'dziś', 'jutro', 'do piątku').\n"
-        "- Cite ONLY utterance codes that appear verbatim in this chunk.\n"
+        "- Cite ONLY utterance codes that appear verbatim in this chunk. When a decision, risk, "
+        "action item, or metric relies on the topic, entity, or numbers from the immediately "
+        "preceding question/turn, cite BOTH Q+A utterance codes (e.g. [\"U010\", \"U011\"]).\n"
         "- Rate `base_global_importance` in [0.0, 1.0]: decisions/critical actions ~0.85-0.95, "
         "major risks & key business/technical metrics ~0.75-0.90, minor individual logistics "
         "(e.g. a single person's temporary weekend laptop/travel availability) ~0.35-0.45.\n"
@@ -923,68 +1076,24 @@ async def extract_chunk_facts(
         num_gpu=num_gpu,
         num_thread=num_thread,
         model=model,
+        think=think,
     )
 
     extracted: list[ExtractedFact] = []
     for idx, raw in enumerate(response.facts):
-        raw_content = raw.content.strip()
-        if not raw_content:
-            continue
-        codes = sanitize_utterance_codes(raw.utterance_codes, valid_codes)
-        if not codes:
-            # Reject ungrounded facts whose cited utterance codes do not exist in this chunk.
-            continue
-        primary_entry = chunk_speakers.get(codes[0])
-        utt_text = primary_entry[1] if primary_entry else ""
-        quote = build_deterministic_quote(codes, chunk_speakers)
-        content = _expand_terse_fragment(raw_content, quote, utterance_text=utt_text)
-        if raw.fact_type == "metric" and _has_ungrounded_metric_number(content, chunk.text):
-            # Drop hallucinated metric figures not grounded anywhere in the source chunk.
-            continue
-        if raw.fact_type == "decision":
-            content = _strip_decision_prefix(content)
-        owner = _normalize_optional_str(raw.owner)
-        deadline = _normalize_optional_str(raw.deadline)
-        cited_source_text = (
-            " ".join(chunk_speakers[c][1] for c in codes if c in chunk_speakers) or chunk.text
+        fact = postprocess_raw_fact(
+            raw,
+            chunk=chunk,
+            idx=idx,
+            valid_codes=valid_codes,
+            chunk_speakers=chunk_speakers,
+            glossary=glossary,
+            scope="base",
+            role_hash=None,
+            id_prefix="fact",
         )
-        content, deadline = _sanitize_invented_years(content, deadline, cited_source_text)
-        if raw.fact_type == "decision":
-            deadline = _clear_conflicting_decision_deadline(content, deadline)
-        if raw.fact_type == "action_item" and (owner is None or deadline is None):
-            speaker_name: str | None = (
-                primary_entry[0] if len(codes) == 1 and primary_entry else None
-            )
-            inferred_owner, inferred_deadline = extract_action_owner_and_deadline(
-                content,
-                quote,
-                speaker=speaker_name,
-                utterance_text=utt_text,
-                known_owner=owner,
-            )
-            owner = owner or inferred_owner
-            if deadline is None and inferred_deadline is not None:
-                _, inferred_deadline = _sanitize_invented_years(
-                    "", inferred_deadline, cited_source_text
-                )
-                deadline = inferred_deadline
-        content = _clean_first_person_phrasing(content)
-        importance = max(0.0, min(1.0, float(raw.base_global_importance)))
-        extracted.append(
-            ExtractedFact(
-                id=f"fact-c{chunk.chunk_index}-{idx:02d}-{uuid.uuid4().hex[:8]}",
-                scope="base",
-                role_hash=None,
-                fact_type=raw.fact_type,
-                content=content,
-                owner=owner,
-                deadline=deadline,
-                topic_tags=infer_glossary_topic_tags(content, glossary),
-                utterance_codes=codes,
-                quote=quote,
-                base_global_importance=importance,
-            )
-        )
+        if fact is not None:
+            extracted.append(fact)
     return extracted
 
 
@@ -996,6 +1105,7 @@ async def extract_meeting_facts(
     num_ctx: int = 4096,
     num_gpu: int | None = None,
     num_thread: int | None = None,
+    think: bool | None = None,
     on_progress: Callable[[int, int], Awaitable[None]] | None = None,
 ) -> list[ExtractedFact]:
     """Run sequential Map extraction across all chunks to stay VRAM-safe across all tiers."""
@@ -1013,6 +1123,7 @@ async def extract_meeting_facts(
             num_ctx=num_ctx,
             num_gpu=num_gpu,
             num_thread=num_thread,
+            think=think,
         )
         all_facts.extend(chunk_facts)
         if on_progress is not None:

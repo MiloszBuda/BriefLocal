@@ -107,7 +107,7 @@ def test_settings_defaults_and_model_profiles(monkeypatch: pytest.MonkeyPatch) -
     assert settings.ollama_chat_keep_alive == "15m"
     assert settings.ollama_embed_keep_alive == "10m"
     assert settings.use_llm_reduce_merge is False
-    assert settings.chunk_overlap_utterances == 1
+    assert settings.chunk_overlap_utterances == 2
 
     model_name, num_ctx, disable_think = settings.resolve_model("fast_4gb")
     assert (model_name, num_ctx, disable_think) == ("qwen3:4b", 4096, True)

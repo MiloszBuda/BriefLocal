@@ -18,7 +18,7 @@ from .client import _UNSET, _UnsetType
 
 T = TypeVar("T", bound=BaseModel)
 
-_UTTERANCE_CODE_RE = re.compile(r"\bU\d{3,4}\b")
+_UTTERANCE_CODE_RE = re.compile(r"\bU\d{3,5}\b")
 _WORD_RE = re.compile(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+")
 
 

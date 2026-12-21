@@ -19,9 +19,22 @@ from backend.app.models.schemas import (
     VerificationStatus,
 )
 
-_NUMBER_TOKEN_RE = re.compile(r"\b\d+(?:[.,:/-]\d+)*(?:%|\b)")
+_NUMBER_TOKEN_RE = re.compile(
+    r"(?<!\d)(?:\d{1,3}(?:[\s\u00a0]\d{3})+|\d+(?:[.,:/-]\d+)*)"
+    r"(?:%|\s*(?:tys\.?|tysięcy|tysiecy|tysiące|tysiace|mln|milion\w*|k(?![a-ząćęłńóśźż]))|(?![\d]))",
+    flags=re.IGNORECASE,
+)
+_SCALE_NUM_RE = re.compile(
+    r"(?<!\d)(\d{1,3}(?:[\s\u00a0]\d{3})+|\d+(?:[.,]\d+)?)"
+    r"(?:\s*(tys\.?|tysięcy|tysiecy|tysiące|tysiace|mln|milion\w*|k(?![a-ząćęłńóśźż])))?",
+    flags=re.IGNORECASE,
+)
 _WORD_RE = re.compile(r"[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+")
-_CODE_CLEAN_RE = re.compile(r"U\d{3,4}", flags=re.IGNORECASE)
+_CODE_CLEAN_RE = re.compile(r"U\d{3,5}", flags=re.IGNORECASE)
+_SUMMARY_META_COUNT_RE = re.compile(
+    r"\(\s*\d+\s*\)|\b\d+\s+(?:action\s+item|risk|open\s+question|decision)(?:\(s\)|s)?\b",
+    flags=re.IGNORECASE,
+)
 
 _WRITTEN_NUMBER_WORDS: dict[str, frozenset[str]] = {
     "1": frozenset(
@@ -499,22 +512,87 @@ def _extract_numeric_tokens(text: str) -> list[str]:
     return tokens
 
 
+def _parse_scaled_number(text: str) -> tuple[float, float] | None:
+    """Parse ``(raw_value, multiplier)`` for numeric tokens with optional tys./k/mln scale."""
+    stripped = text.strip().rstrip("%").strip()
+    if not stripped or any(ch in stripped for ch in (":", "/", "-")):
+        return None
+    match = _SCALE_NUM_RE.fullmatch(stripped)
+    if not match:
+        return None
+    raw_num = match.group(1).replace(" ", "").replace("\u00a0", "").replace(",", ".")
+    unit = (match.group(2) or "").strip().lower()
+    try:
+        val = float(raw_num)
+    except ValueError:
+        return None
+    if unit.startswith("tys") or unit == "k":
+        return val, 1_000.0
+    if unit.startswith("mln") or unit.startswith("milion"):
+        return val, 1_000_000.0
+    return val, 1.0
+
+
+def _extract_source_scaled_values(source_text: str) -> set[float]:
+    values: set[float] = set()
+    for match in _SCALE_NUM_RE.finditer(source_text):
+        raw_num = match.group(1).replace(" ", "").replace("\u00a0", "").replace(",", ".")
+        unit = (match.group(2) or "").strip().lower()
+        try:
+            val = float(raw_num)
+        except ValueError:
+            continue
+        if unit.startswith("tys") or unit == "k":
+            values.add(val * 1_000.0)
+            values.add(val)
+        elif unit.startswith("mln") or unit.startswith("milion"):
+            values.add(val * 1_000_000.0)
+            values.add(val)
+        else:
+            values.add(val)
+    return values
+
+
+def _has_numeric_boundary_match(needle: str, haystack: str) -> bool:
+    return bool(re.search(rf"(?<!\d){re.escape(needle)}(?!\d)", haystack))
+
+
 def _number_appears_in_source(token: str, source_text: str) -> bool:
     source_norm = source_text.lower()
     tok_lower = token.lower().strip()
     if not tok_lower:
         return True
-    if tok_lower in source_norm:
-        return True
-    # Compare digits-only / comma-vs-dot variants (e.g. "20,5" vs "20.5", "50 000" vs "50000")
-    alt_dot = tok_lower.replace(",", ".")
-    alt_comma = tok_lower.replace(".", ",")
-    if alt_dot in source_norm or alt_comma in source_norm:
-        return True
-    compact_source = re.sub(r"[\s_]+", "", source_norm)
-    compact_tok = re.sub(r"[\s_]+", "", tok_lower)
-    if compact_tok in compact_source:
-        return True
+
+    # Strict numeric boundaries (?<!\d)...(?!\d) prevent "2" from matching "2024" or "42".
+    variants = {
+        tok_lower,
+        tok_lower.replace(",", "."),
+        tok_lower.replace(".", ","),
+    }
+    for variant in variants:
+        if _has_numeric_boundary_match(variant, source_norm):
+            return True
+
+    compact_source = re.sub(r"[\s\u00a0_]+", "", source_norm)
+    compact_tok = re.sub(r"[\s\u00a0_]+", "", tok_lower)
+    for variant in {
+        compact_tok,
+        compact_tok.replace(",", "."),
+        compact_tok.replace(".", ","),
+    }:
+        if _has_numeric_boundary_match(variant, compact_source):
+            return True
+
+    # Scaled numeric equivalence (10 000 <-> 10 tysięcy / 10 tys. / 10k, 1.5 mln <-> 1 500 000)
+    parsed = _parse_scaled_number(tok_lower)
+    if parsed is not None:
+        val, mult = parsed
+        if mult > 1.0 or val >= 1000.0:
+            target_val = val * mult
+            source_vals = _extract_source_scaled_values(source_norm)
+            tol = max(1e-3, 1e-4 * max(abs(target_val), 1.0))
+            if any(abs(target_val - sv) <= tol for sv in source_vals):
+                return True
 
     # Percentage tokens (e.g. "42%", "3,1%") also match numeric core in "42 procent" / "18 percent"
     core = tok_lower[:-1].strip() if tok_lower.endswith("%") else tok_lower
@@ -525,10 +603,10 @@ def _number_appears_in_source(token: str, source_text: str) -> bool:
             core.replace(".", ","),
         }
         for variant in core_variants:
-            if re.search(rf"(?<!\d){re.escape(variant)}(?!\d)", source_norm):
+            if _has_numeric_boundary_match(variant, source_norm):
                 return True
-        compact_core = re.sub(r"[\s_]+", "", core)
-        if re.search(rf"(?<!\d){re.escape(compact_core)}(?!\d)", compact_source):
+        compact_core = re.sub(r"[\s\u00a0_]+", "", core)
+        if _has_numeric_boundary_match(compact_core, compact_source):
             return True
 
     # Written-out Polish & English cardinal/ordinal numbers for 1..12
@@ -539,6 +617,20 @@ def _number_appears_in_source(token: str, source_text: str) -> bool:
             return True
 
     return False
+
+
+def _polish_owner_stems(tok: str) -> set[str]:
+    """Generate comparable stems with Polish fleeting-e (Marek->Mark, Tomek->Tomk, Paweł->Pawł)."""
+    stems: set[str] = set()
+    if len(tok) >= 4:
+        stems.add(tok[:4])
+    if len(tok) >= 5 and tok.endswith("ek"):
+        stems.add(tok[:-2] + "k")
+    if len(tok) >= 5 and tok.endswith(("eł", "el")):
+        stems.add(tok[:-2] + tok[-1])
+    if len(tok) >= 5 and tok.endswith("er"):
+        stems.add(tok[:-2] + "r")
+    return stems
 
 
 def _owner_appears_in_sources(owner: str, cited_utts: Sequence[Utterance]) -> bool:
@@ -552,21 +644,42 @@ def _owner_appears_in_sources(owner: str, cited_utts: Sequence[Utterance]) -> bo
 
     owner_tokens = [tok for tok in _WORD_RE.findall(cleaned) if len(tok) >= 2]
     source_tokens = set(_WORD_RE.findall(combined))
+    source_stems: set[str] = set()
+    for src in source_tokens:
+        source_stems.update(_polish_owner_stems(src))
+
     for tok in owner_tokens:
         if tok in source_tokens:
             return True
-        # Handle Polish inflections (e.g. Anna/Anny/Annie, Marek/Marka, Kasia/Kasi)
-        if len(tok) >= 4:
-            stem = tok[:4]
-            if any(src.startswith(stem) for src in source_tokens if len(src) >= 4):
-                return True
+        tok_stems = _polish_owner_stems(tok)
+        if tok_stems and any(
+            any(src.startswith(stem) for stem in tok_stems)
+            for src in source_tokens
+            if len(src) >= 4
+        ):
+            return True
+        if tok_stems & source_stems:
+            return True
     return False
+
+
+def _make_source_span(utt: Utterance) -> SourceSpan:
+    return SourceSpan(
+        utterance_code=utt.utterance_code,
+        speaker=utt.speaker,
+        start_sec=utt.start_sec,
+        end_sec=utt.end_sec,
+        start_char=utt.start_char,
+        end_char=utt.end_char,
+        quote=_extract_quote(utt.text),
+    )
 
 
 def _verify_single_bullet_stage1(
     bullet: BulletItem,
     utt_map: dict[str, Utterance],
     *,
+    utt_by_seq: dict[int, Utterance] | None = None,
     output_language: str = "en",
 ) -> tuple[BulletItem, int]:
     """Deterministic Stage 1 grounding and entity/number/date verification for one bullet."""
@@ -586,22 +699,8 @@ def _verify_single_bullet_stage1(
         else:
             invalid_codes.append(code)
 
-    spans: list[SourceSpan] = []
-    cited_utts: list[Utterance] = []
-    for code in valid_codes:
-        utt = utt_map[code]
-        cited_utts.append(utt)
-        spans.append(
-            SourceSpan(
-                utterance_code=utt.utterance_code,
-                speaker=utt.speaker,
-                start_sec=utt.start_sec,
-                end_sec=utt.end_sec,
-                start_char=utt.start_char,
-                end_char=utt.end_char,
-                quote=_extract_quote(utt.text),
-            )
-        )
+    cited_utts: list[Utterance] = [utt_map[code] for code in valid_codes]
+    spans: list[SourceSpan] = [_make_source_span(utt) for utt in cited_utts]
 
     if not valid_codes:
         if is_pl:
@@ -640,11 +739,58 @@ def _verify_single_bullet_stage1(
 
     # Check numbers/dates/percentages overlap (skip U-codes if accidentally in text)
     text_without_ucodes = _CODE_CLEAN_RE.sub("", check_text)
+    numeric_tokens = _extract_numeric_tokens(text_without_ucodes)
     unmatched_nums = [
-        tok
-        for tok in _extract_numeric_tokens(text_without_ucodes)
-        if not _number_appears_in_source(tok, source_text)
+        tok for tok in numeric_tokens if not _number_appears_in_source(tok, source_text)
     ]
+    owner_missing = (
+        isinstance(bullet, ActionItem)
+        and bool(bullet.owner)
+        and not _owner_appears_in_sources(bullet.owner, cited_utts)
+    )
+
+    # Check seq_index - 1 adjacent turn context when a number or owner comes from the
+    # immediately preceding question/turn, auto-attaching its citation/span when grounded there.
+    if utt_by_seq and (unmatched_nums or owner_missing):
+        attached_prev: list[Utterance] = []
+        for utt in list(cited_utts):
+            prev_utt = utt_by_seq.get(utt.seq_index - 1)
+            if prev_utt is None:
+                continue
+            prev_code = prev_utt.utterance_code.upper()
+            if prev_code in seen_valid:
+                continue
+            prev_text = f"{prev_utt.speaker}: {prev_utt.text}"
+            resolves_num = any(
+                _number_appears_in_source(tok, prev_text) for tok in unmatched_nums
+            )
+            resolves_owner = (
+                owner_missing
+                and isinstance(bullet, ActionItem)
+                and bool(bullet.owner)
+                and _owner_appears_in_sources(bullet.owner, [prev_utt])
+            )
+            if resolves_num or resolves_owner:
+                seen_valid.add(prev_code)
+                attached_prev.append(prev_utt)
+
+        if attached_prev:
+            cited_utts = sorted(
+                [*cited_utts, *attached_prev],
+                key=lambda u: u.seq_index,
+            )
+            valid_codes = [u.utterance_code for u in cited_utts]
+            spans = [_make_source_span(u) for u in cited_utts]
+            source_text = " ".join(f"{u.speaker}: {u.text}" for u in cited_utts)
+            unmatched_nums = [
+                tok for tok in numeric_tokens if not _number_appears_in_source(tok, source_text)
+            ]
+            owner_missing = (
+                isinstance(bullet, ActionItem)
+                and bool(bullet.owner)
+                and not _owner_appears_in_sources(bullet.owner, cited_utts)
+            )
+
     if unmatched_nums:
         if is_pl:
             issues.append(
@@ -654,14 +800,13 @@ def _verify_single_bullet_stage1(
         else:
             issues.append(f"Unmatched numeric/date values: {', '.join(unmatched_nums[:4])}")
 
-    if isinstance(bullet, ActionItem) and bullet.owner:
-        if not _owner_appears_in_sources(bullet.owner, cited_utts):
-            if is_pl:
-                issues.append(
-                    f"Właściciel '{bullet.owner}' nie występuje w cytowanych wypowiedziach"
-                )
-            else:
-                issues.append(f"Owner '{bullet.owner}' not found in cited utterances")
+    if owner_missing and isinstance(bullet, ActionItem) and bullet.owner:
+        if is_pl:
+            issues.append(
+                f"Właściciel '{bullet.owner}' nie występuje w cytowanych wypowiedziach"
+            )
+        else:
+            issues.append(f"Owner '{bullet.owner}' not found in cited utterances")
 
     if issues:
         status: VerificationStatus = "partial"
@@ -691,6 +836,36 @@ def _iter_all_bullets(doc: MinutesDocument) -> list[BulletItem]:
     ]
 
 
+def _deduplicate_bullets_for_metrics(doc: MinutesDocument) -> list[BulletItem]:
+    """Deduplicate identical bullets shown in both ``for_you`` and a global section."""
+    by_key: dict[tuple[str, tuple[str, ...]], BulletItem] = {}
+    for bullet in _iter_all_bullets(doc):
+        key = _bullet_dedup_key(bullet)
+        existing = by_key.get(key)
+        if existing is None or (
+            _STATUS_SEVERITY[bullet.verification_status]
+            > _STATUS_SEVERITY[existing.verification_status]
+        ):
+            by_key[key] = bullet
+    return list(by_key.values())
+
+
+def _check_executive_summary_numbers(
+    executive_summary: str,
+    utterances: Sequence[Utterance],
+) -> list[str]:
+    """Stage-1 numeric/date grounding check on ``executive_summary`` against the full transcript."""
+    if not executive_summary.strip() or not utterances:
+        return []
+    full_source = " ".join(f"{u.speaker}: {u.text}" for u in utterances)
+    cleaned_summary = _SUMMARY_META_COUNT_RE.sub("", _CODE_CLEAN_RE.sub("", executive_summary))
+    return [
+        tok
+        for tok in _extract_numeric_tokens(cleaned_summary)
+        if not _number_appears_in_source(tok, full_source)
+    ]
+
+
 def _compute_metrics(
     doc: MinutesDocument,
     *,
@@ -699,8 +874,9 @@ def _compute_metrics(
     invalid_citations_removed: int,
     llm_verification_enabled: bool,
     strict_verification: bool,
+    executive_summary_unmatched_numbers: list[str] | None = None,
 ) -> dict[str, Any]:
-    all_bullets = _iter_all_bullets(doc)
+    all_bullets = _deduplicate_bullets_for_metrics(doc)
     total = len(all_bullets)
     supported = sum(1 for b in all_bullets if b.verification_status == "supported")
     partial = sum(1 for b in all_bullets if b.verification_status == "partial")
@@ -709,6 +885,7 @@ def _compute_metrics(
 
     grounding_rate = round(with_spans / total, 4) if total > 0 else 1.0
     supported_rate = round(supported / total, 4) if total > 0 else 1.0
+    exec_unmatched = list(executive_summary_unmatched_numbers or [])
 
     return {
         "total_bullets_before_strict": total_before_strict,
@@ -722,11 +899,13 @@ def _compute_metrics(
         "supported_rate": supported_rate,
         "llm_verification_enabled": llm_verification_enabled,
         "strict_verification": strict_verification,
+        "executive_summary_unmatched_numbers": exec_unmatched,
+        "executive_summary_grounded": len(exec_unmatched) == 0,
     }
 
 
 def _apply_strict_filter(doc: MinutesDocument) -> tuple[MinutesDocument, int]:
-    before = len(_iter_all_bullets(doc))
+    before = len(_deduplicate_bullets_for_metrics(doc))
     filtered = doc.model_copy(
         update={
             "for_you": [b for b in doc.for_you if b.verification_status != "unsupported"],
@@ -742,7 +921,7 @@ def _apply_strict_filter(doc: MinutesDocument) -> tuple[MinutesDocument, int]:
             ],
         }
     )
-    after = len(_iter_all_bullets(filtered))
+    after = len(_deduplicate_bullets_for_metrics(filtered))
     return filtered, before - after
 
 
@@ -754,6 +933,7 @@ def ground_and_verify_deterministic(
 ) -> tuple[MinutesDocument, dict[str, Any]]:
     """Run Stage 1 deterministic citation grounding and entity/number verification (~0 ms)."""
     utt_map = {u.utterance_code.upper(): u for u in utterances}
+    utt_by_seq = {u.seq_index: u for u in utterances}
     invalid_removed = 0
 
     def _verify_list(items: list[Any]) -> list[Any]:
@@ -763,6 +943,7 @@ def ground_and_verify_deterministic(
             updated, bad_cnt = _verify_single_bullet_stage1(
                 item,
                 utt_map,
+                utt_by_seq=utt_by_seq,
                 output_language=doc.output_language,
             )
             invalid_removed += bad_cnt
@@ -778,7 +959,8 @@ def ground_and_verify_deterministic(
             "other_topics": _verify_list(doc.other_topics),
         }
     )
-    total_before = len(_iter_all_bullets(stage1_doc))
+    exec_unmatched = _check_executive_summary_numbers(stage1_doc.executive_summary, utterances)
+    total_before = len(_deduplicate_bullets_for_metrics(stage1_doc))
     dropped = 0
     final_doc = stage1_doc
     if strict_verification:
@@ -791,6 +973,7 @@ def ground_and_verify_deterministic(
         invalid_citations_removed=invalid_removed,
         llm_verification_enabled=False,
         strict_verification=strict_verification,
+        executive_summary_unmatched_numbers=exec_unmatched,
     )
     return final_doc, metrics
 
@@ -827,8 +1010,12 @@ async def _run_llm_faithfulness_stage2(
         if key not in unique_by_key:
             unique_by_key[key] = bullet
             key_has_partial[key] = bullet.verification_status == "partial"
-        elif bullet.verification_status == "partial":
-            key_has_partial[key] = True
+        else:
+            # Prefer ActionItem over BulletItem so owner/deadline are always verified in Stage 2.
+            if isinstance(bullet, ActionItem) and not isinstance(unique_by_key[key], ActionItem):
+                unique_by_key[key] = bullet
+            if bullet.verification_status == "partial":
+                key_has_partial[key] = True
 
     if not unique_by_key:
         return doc, 0, 0
@@ -931,20 +1118,33 @@ async def _run_llm_faithfulness_stage2(
 
         stage1_status: VerificationStatus = bullet.verification_status
         llm_status: VerificationStatus = judgment.status
+        note_lower = (bullet.verification_note or "").lower()
+        has_invalid_citation_note = (
+            "invalid citation" in note_lower or "nieprawidłowe cytowania" in note_lower
+        )
 
-        # Combine conservatively: keep the stricter (higher severity) status.
-        if _STATUS_SEVERITY[llm_status] >= _STATUS_SEVERITY[stage1_status]:
-            final_status = llm_status
+        # Allow Stage-2 LLM `supported` to clear a soft Stage-1 `partial` (heuristic numeric/owner
+        # warning without removed invalid citations); otherwise keep the stricter status.
+        if (
+            stage1_status == "partial"
+            and llm_status == "supported"
+            and not has_invalid_citation_note
+        ):
+            final_status: VerificationStatus = "supported"
+            final_note: str | None = None
         else:
-            final_status = stage1_status
+            if _STATUS_SEVERITY[llm_status] >= _STATUS_SEVERITY[stage1_status]:
+                final_status = llm_status
+            else:
+                final_status = stage1_status
 
-        llm_note = judgment.note.strip()
-        if bullet.verification_note and llm_note and llm_note not in bullet.verification_note:
-            final_note: str | None = f"{bullet.verification_note} {llm_note}"
-        elif final_status == "supported":
-            final_note = llm_note or None
-        else:
-            final_note = llm_note or bullet.verification_note
+            llm_note = judgment.note.strip()
+            if bullet.verification_note and llm_note and llm_note not in bullet.verification_note:
+                final_note = f"{bullet.verification_note} {llm_note}"
+            elif final_status == "supported":
+                final_note = llm_note or None
+            else:
+                final_note = llm_note or bullet.verification_note
 
         return bullet.model_copy(
             update={
@@ -1006,7 +1206,7 @@ async def verify_minutes_document(
             )
         )
 
-    total_before = len(_iter_all_bullets(verified_doc))
+    total_before = len(_deduplicate_bullets_for_metrics(verified_doc))
     dropped = 0
     if config.strict_verification:
         verified_doc, dropped = _apply_strict_filter(verified_doc)
@@ -1018,6 +1218,9 @@ async def verify_minutes_document(
         invalid_citations_removed=stage1_metrics["invalid_citations_removed"],
         llm_verification_enabled=config.enable_llm_verification,
         strict_verification=config.strict_verification,
+        executive_summary_unmatched_numbers=stage1_metrics.get(
+            "executive_summary_unmatched_numbers", []
+        ),
     )
     metrics["stage2_verified_count"] = stage2_verified_count
     metrics["stage2_skipped_count"] = stage2_skipped_count

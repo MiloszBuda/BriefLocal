@@ -1285,7 +1285,7 @@ async def test_reducer_preserves_distinct_same_deadline_actions_and_merges_dupli
             # 0 & 1: Weronika's 2 distinct "jutro rano" actions (cos=0.64 < 0.74 -> SEPARATE)
             # 2 & 3: Marek's adjacent stub U017 + full U018 (cos=0.58 -> MERGED via stub rule)
             # 4 & 5: Duplicate BUG-402 risks (cos=0.62 -> MERGED via shared ticket BUG-402)
-            # 6 & 7: Duplicate Data Science VAT delay risks (cos=0.76 + >=2 stems -> MERGED)
+            # 6 & 7: Duplicate Data Science VAT delay risks (cos=0.88 >= 0.86 + >=3 stems -> MERGED)
             # 8: Unrelated risk (orthogonal -> SEPARATE)
             return [
                 [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -1295,7 +1295,7 @@ async def test_reducer_preserves_distinct_same_deadline_actions_and_merges_dupli
                 [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
                 [0.0, 0.0, 0.0, 0.0, 0.62, float(np.sqrt(1.0 - 0.62**2)), 0.0, 0.0, 0.0],
                 [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.76, float(np.sqrt(1.0 - 0.76**2)), 0.0],
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.88, float(np.sqrt(1.0 - 0.88**2)), 0.0],
                 [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
             ]
 
@@ -1424,3 +1424,269 @@ async def test_reducer_preserves_distinct_same_deadline_actions_and_merges_dupli
         enable_embeddings=False,
     )
     assert len(reduced_lex) == 2
+
+
+def test_chunker_sentence_splits_oversized_monologue_utterance() -> None:
+    sentences = [
+        f"Zdanie numer {i} opisuje architekturę modułu płatności oraz testy wydajnościowe."
+        for i in range(1, 25)
+    ]
+    monologue = Utterance(
+        utterance_code="U001",
+        seq_index=0,
+        speaker="Marek",
+        start_char=0,
+        end_char=len(" ".join(sentences)),
+        text=" ".join(sentences),
+    )
+    chunks = chunk_utterances([monologue], target_tokens=120, overlap_utterances=2)
+    assert len(chunks) >= 3
+    for idx, ch in enumerate(chunks):
+        assert ch.chunk_index == idx
+        assert ch.utterance_codes == ["U001"]
+        assert ch.text.startswith("[U001] Marek: ")
+        assert ch.token_estimate <= 120
+
+
+@pytest.mark.asyncio
+async def test_reducer_risk_complete_linkage_086_and_unified_embedding_text() -> None:
+    from backend.app.pipeline.reducer import fact_embedding_text
+    from backend.app.pipeline.scorer import fact_to_embedding_text
+
+    sample_risk = ExtractedFact(
+        id="r0",
+        fact_type="risk",
+        content="Opóźnienie migracji bazy danych produkcyjnej.",
+        topic_tags=["DB"],
+        utterance_codes=["U001"],
+    )
+    emb_txt = fact_embedding_text(sample_risk)
+    assert not emb_txt.startswith("risk:")
+    assert emb_txt == fact_to_embedding_text(sample_risk)
+
+    class _ChainRiskMock(MockLLMClient):
+        async def embed_batch(self, texts: list[str], *, model: str | None = None):
+            self.embed_calls += 1
+            # R0 & R1: cos = 0.85 (< 0.86) -> MUST NOT merge
+            # R2, R3, R4: R2~R3 (0.90), R3~R4 (0.90), but R2~R4 (0.62) -> complete-linkage
+            # prevents R4 from chaining into {R2, R3}!
+            return [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.85, float(np.sqrt(1.0 - 0.85**2)), 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.90, float(np.sqrt(1.0 - 0.90**2))],
+                [0.0, 0.0, 0.62, float(np.sqrt(1.0 - 0.62**2))],
+            ]
+
+    risks = [
+        ExtractedFact(
+            id="r-low-a",
+            fact_type="risk",
+            content="Awaria klastra płatności webhook podczas obciążenia produkcji.",
+            utterance_codes=["U001"],
+        ),
+        ExtractedFact(
+            id="r-low-b",
+            fact_type="risk",
+            content="Awaria klastra płatności webhook w trakcie testów obciążenia.",
+            utterance_codes=["U002"],
+        ),
+        ExtractedFact(
+            id="r-chain-a",
+            fact_type="risk",
+            content="Opóźnienie dostarczenia specyfikacji podatku VAT dla faktur eksportowych.",
+            utterance_codes=["U010"],
+        ),
+        ExtractedFact(
+            id="r-chain-b",
+            fact_type="risk",
+            content="Opóźnienie dostarczenia specyfikacji podatku VAT dla faktur walutowych.",
+            utterance_codes=["U011"],
+        ),
+        ExtractedFact(
+            id="r-chain-c",
+            fact_type="risk",
+            content="Opóźnienie dostarczenia specyfikacji podatku VAT i certyfikacji celnej.",
+            utterance_codes=["U012"],
+        ),
+    ]
+    reduced, _ = await reduce_and_deduplicate_facts(
+        facts=risks,
+        llm=_ChainRiskMock(),
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        enable_embeddings=True,
+    )
+    # R0 & R1 stay separate (0.85 < 0.86); R2 & R3 merge; R4 stays separate (complete-linkage)
+    assert len(reduced) == 4
+
+
+@pytest.mark.asyncio
+async def test_extractor_deadlines_1st_person_verbs_multi_code_and_5digit_codes() -> None:
+    # Explicit date ordered before relative day
+    _, dl_explicit = extract_action_owner_and_deadline(
+        "Marek przygotuje raport do 5 maja, a do jutra wyśle wstępny szkic."
+    )
+    assert dl_explicit == "do 5 maja"
+
+    # Polish "w piątek" and bare "5 maja"
+    _, dl_weekday = extract_action_owner_and_deadline("Spotkanie i oddanie projektu w piątek.")
+    assert dl_weekday == "w piątek"
+    _, dl_bare = extract_action_owner_and_deadline("Oddanie finalnej dokumentacji 5 maja.")
+    assert dl_bare == "5 maja"
+
+    # Expanded 1st-person Polish verbs (diacritic + ASCII)
+    for phrase in (
+        "Porozmawiam z klientem w tej sprawie.",
+        "Podeślę zaktualizowany kosztorys.",
+        "Dowiozę poprawkę przed testami.",
+        "Podesle plik i dowioze testy w piatek.",
+    ):
+        owner, _ = extract_action_owner_and_deadline(
+            "Przygotować i wysłać materiały dla klienta.",
+            speaker="Tomek",
+            utterance_text=phrase,
+        )
+        assert owner == "Tomek"
+
+    # Multi-code Q+A citation inspects codes[1] + 5-digit U10000 code + think forwarding
+    chunk = Chunk(
+        chunk_index=0,
+        utterance_codes=["U9999", "U10000"],
+        text=(
+            "[U9999] Anna: Kto przygotuje analizę kosztów chmury?\n"
+            "[U10000] Marek: Podeślę pełną analizę kosztów chmury w piątek."
+        ),
+        token_estimate=40,
+    )
+    seen_sys: list[str] = []
+
+    def _handler(msgs: list[dict[str, str]]) -> ChunkExtractionResponse:
+        seen_sys.append(msgs[0]["content"])
+        return ChunkExtractionResponse(
+            facts=[
+                RawExtractedFact(
+                    fact_type="action_item",
+                    content="Przygotować i przesłać pełną analizę kosztów chmury.",
+                    owner=None,
+                    deadline=None,
+                    utterance_codes=["U9999", "U10000"],
+                    base_global_importance=0.85,
+                )
+            ]
+        )
+
+    llm = MockLLMClient()
+    llm.register_handler(ChunkExtractionResponse, _handler)
+    facts = await extract_chunk_facts(chunk, glossary=[], llm=llm, model="qwen3:4b", think=False)
+    assert len(facts) == 1
+    assert facts[0].utterance_codes == ["U9999", "U10000"]
+    assert facts[0].owner == "Marek"
+    assert facts[0].deadline == "w piątek"
+    assert "8-12" in seen_sys[0]
+    assert "Q+A" in seen_sys[0]
+    assert llm.call_log[0]["think"] is False
+
+
+@pytest.mark.asyncio
+async def test_deep_scan_reuses_extractor_guards_and_cosine_dedup() -> None:
+    dev_role = next(r for r in PRESET_ROLES if r.id == "preset-dev")
+    chunks = [
+        Chunk(
+            chunk_index=0,
+            utterance_codes=["U001", "U002"],
+            text=(
+                "[U001] Marek: Architektura API wymaga usunięcia wycieku pamięci.\n"
+                "[U002] Anna: Decyzja: przesuwamy migrację na Q1 przyszłego roku."
+            ),
+            token_estimate=40,
+        )
+    ]
+    base_facts = [
+        ExtractedFact(
+            id="b1",
+            scope="base",
+            fact_type="discussion_point",
+            content="Konieczność usunięcia wycieku pamięci w architekturze API.",
+            utterance_codes=["U001"],
+        )
+    ]
+
+    class _DeepDedupMock(MockLLMClient):
+        async def embed_batch(self, texts: list[str], *, model: str | None = None):
+            self.embed_calls += 1
+            vecs: list[list[float]] = []
+            for t in texts:
+                if "wyciek" in t.lower():
+                    vecs.append([1.0, 0.0])
+                else:
+                    vecs.append([0.0, 1.0])
+            return vecs
+
+    llm = _DeepDedupMock()
+    llm.register_handler(
+        ChunkExtractionResponse,
+        lambda _msgs: ChunkExtractionResponse(
+            facts=[
+                # Hallucinated metric -> dropped by _has_ungrounded_metric_number
+                RawExtractedFact(
+                    fact_type="metric",
+                    content="Koszt infrastruktury wynosi 999999 PLN miesięcznie.",
+                    utterance_codes=["U001"],
+                    base_global_importance=0.7,
+                ),
+                # Paraphrased semantic duplicate of base fact b1 -> dropped by cosine dedup
+                RawExtractedFact(
+                    fact_type="discussion_point",
+                    content="Trzeba naprawić problem z wyciekiem pamięci w serwisie.",
+                    utterance_codes=["U001"],
+                    base_global_importance=0.7,
+                ),
+                # Genuine decision with prefix + invented year -> sanitized cleanly
+                RawExtractedFact(
+                    fact_type="decision",
+                    content="Decyzja: Przesunięcie migracji na Q1 2024.",
+                    deadline="Q1 2024",
+                    utterance_codes=["U002"],
+                    base_global_importance=0.9,
+                ),
+            ]
+        ),
+    )
+    deep_facts = await run_role_deep_scan(
+        chunks=chunks,
+        chunk_embeddings={0: [1.0, 0.0]},
+        base_facts=base_facts,
+        base_fact_embeddings={"b1": [1.0, 0.0]},
+        role=dev_role,
+        glossary=[],
+        llm=llm,
+        embed_model="bge-m3",
+        chat_model="qwen3:4b",
+        enable_embeddings=True,
+        think=False,
+    )
+    assert len(deep_facts) == 1
+    assert deep_facts[0].content == "Przesunięcie migracji na Q1 przyszłego roku."
+    assert deep_facts[0].deadline is None
+    chat_entry = next(e for e in llm.call_log if e["method"] == "chat_json")
+    assert chat_entry["think"] is False
+
+
+@pytest.mark.asyncio
+async def test_baseline_uses_detected_language_and_forwards_think() -> None:
+    llm = MockLLMClient()
+    pm_role = next(r for r in PRESET_ROLES if r.id == "preset-pm")
+    utts = _make_utterances(2)
+    doc = await run_baseline_minutes(
+        utterances=utts,
+        meeting_title="Weekly Sync",
+        role=pm_role,
+        glossary=[],
+        config=PipelineConfig(mode="baseline", output_language="auto", model_profile="fast_4gb"),
+        llm=llm,
+        think=False,
+        detected_language="en",
+    )
+    assert doc.output_language == "en"
+    assert llm.call_log[0]["think"] is False

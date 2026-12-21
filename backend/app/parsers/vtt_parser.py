@@ -157,6 +157,9 @@ def parse_vtt_raw(text: str) -> list[RawUtterance]:
             # Stop if another cue timing starts without a blank line
             if _VTT_TIMING_RE.match(curr):
                 break
+            # Stop if next lines form a cue-ID + timing line without a blank line
+            if "-->" not in curr and i + 1 < n and _VTT_TIMING_RE.match(lines[i + 1].strip()):
+                break
             payload_lines.append(curr)
             i += 1
 
