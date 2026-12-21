@@ -37,8 +37,10 @@ All benchmarks below were measured locally offline on a consumer 4 GB VRAM Windo
 **Key Takeaways:**
 
 - **Map–Reduce extraction prevents context drop-off:** `baseline_single_prompt` misses nearly 40% of decisions overall (collapsing to `28.6%` Decision F1 on the denser `08_pl_q1_novatech_planning` transcript) and captures only `37.5%` of risks and `58.8%` of deadlines. Structured chunk-level extraction lifts Decision Recall to **`85.0%`** (+24.6 pp), Action Item Recall to **`96.4%`** (+20.8 pp), and Deadline Accuracy to **`85.4%–87.8%`**.
-- **Hybrid `bge-m3` scoring drives real role differentiation:** Prompting a 4B model directly for a role (`baseline_single_prompt`) yields essentially zero cross-role personalization (`Role Lift = -0.004`). Combining `bge-m3` focus/deprioritize cosine similarity with quota selection in `pipeline_hybrid` achieves the highest **`Role NDCG@10` (`0.976`)** and **`Role Personalization Lift` (`+0.082`**, +54% over `pipeline_llm_only`). Dense semantic deduplication (`cos >= 0.84`) occasionally merges closely related risk bullets (`60.4%` Risk Recall vs. `70.8%` in `pipeline_llm_only`), trading slight risk granularity for cleaner, higher-relevance summaries.
+- **Hybrid `bge-m3` scoring drives real role differentiation:** Prompting a 4B model directly for a role (`baseline_single_prompt`) yields essentially zero cross-role personalization (`Role Lift = -0.004`). Combining `bge-m3` focus/deprioritize cosine similarity with quota selection in `pipeline_hybrid` achieves the highest **`Role NDCG@10` (`0.976`)** and **`Role Personalization Lift` (`+0.082`**, +54% over `pipeline_llm_only`). Dense semantic deduplication (`cos >= 0.84`; subsequently tightened to `0.86` for risks) occasionally merges closely related risk bullets (`60.4%` Risk Recall vs. `70.8%` in `pipeline_llm_only`), trading slight risk granularity for cleaner, higher-relevance summaries.
 - **Two-stage verification eliminates ungrounded citations:** Single-prompt outputs suffer a `49.6%` hallucination/ungrounded rate (`29.8%` grounded), whereas utterance-code anchoring + deterministic/LLM verification raises Grounding Rate to **`96.7%`** (`100.0%` on 3 of 4 meetings) and cuts Hallucination Rate to **`0.0%`**.
+
+> **Evaluation Calibration Note:** The live benchmark tables above reflect real measurements captured prior to the subsequent `eval/metrics.py` calibration tightening the dense `bge-m3` cosine match floor to `>= 0.68` (while keeping `0.35` for lexical/keyword fallback), excluding `eligible == 0` action runs from owner/deadline accuracy means, adding role-aware `risk_recall_eligible`, and introducing the `pipeline_fast` variant for direct Default Fast Mode benchmarking in future runs.
 
 ### Polish Model Comparison (`qwen3:4b` vs. `Bielik-Minitron-7B`)
 
@@ -224,11 +226,11 @@ Zarząd zgodził się na SLA 99,9% z limitem kar 5% miesięcznej faktury. NovaTe
   - **Zero Leftover Media & Instant Re-Summarization:** Temporary audio/video files are deleted immediately (`finally:`) once timestamped `U001..Un` utterances are persisted to SQLite. Switching roles or regenerating minutes never re-runs Whisper.
   - **One-Time Local Model Cache & Transcript Export:** Whisper weights download once into `whisper_cache/` (on first use or via the **Settings** pre-download button) and run 100% offline afterward. Export the generated timestamped transcript directly from Split-View as **`.txt`** or **`.vtt`**.
 - **Native Windows Desktop App (Tauri v2 + PyInstaller Sidecar, v2):**
-  - Clean `src-tauri/` Rust desktop shell wrapping the built offline frontend (`frontend/dist`) in a native Windows window.
-  - Automatically reserves an ephemeral loopback port (`127.0.0.1:<port>`), spawns the bundled PyInstaller sidecar (`brieflocal-backend-x86_64-pc-windows-msvc.exe`), polls `/api/health`, exposes the URL to the frontend via `get_backend_url`, and cleanly terminates the sidecar process tree on exit.
+  - Clean `src-tauri/` Rust desktop shell wrapping the built offline frontend (`frontend/dist`) in a native Windows window with a loopback-only Content Security Policy (CSP).
+  - Automatically reserves an ephemeral loopback port (`127.0.0.1:<port>`), generates a per-launch authentication token (`X-BriefLocal-Token`), spawns the bundled PyInstaller sidecar (`brieflocal-backend-x86_64-pc-windows-msvc.exe`) attached to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), polls `/api/health`, exposes the URL and auth token to the frontend via Tauri IPC, and guarantees clean sidecar process-tree termination on exit or crash.
   - Persists user SQLite data (`summary.db`) and cached Whisper models (`whisper_cache/`) in **`%APPDATA%\BriefLocal\`** (never inside `Program Files`).
-- **Automatic 4-Tier Hardware Adaptation (`CPU / iGPU`, `4 GB VRAM`, `6–8 GB VRAM`, `12 GB+ / Apple Silicon`):** Detects local NVIDIA/AMD/Intel GPUs, Apple Silicon unified memory, RAM, and CPU cores 100% offline (ignoring weak iGPUs when a discrete GPU is present) and dynamically tunes Ollama GPU layer offload (`num_gpu`), CPU thread count (`num_thread`), context window (`num_ctx`), chunk size, and `bge-m3` CPU/GPU placement—with instant manual override persisted in SQLite via **Settings** or `SUMMARY_HARDWARE_OVERRIDE`. Pipeline execution remains phased (Whisper ASR + VRAM release → LLM Extraction → batched `bge-m3` Embeddings → LLM Scoring/Synthesis/Verification) to prevent VRAM/RAM thrashing across all tiers.
-- **Interactive Split-View, Inline Editing & Multi-Format Export:** Click any bullet or `[U042] 14:10` citation chip to scroll and highlight the exact utterance, compare 2 roles side-by-side, edit bullets/owners/deadlines inline, and export minutes to **Markdown (`.md`)**, **Word (`.docx`)**, or **JSON (`.json`)**, plus raw transcripts to **`.txt`** or **`.vtt`**.
+- **Automatic 4-Tier Hardware Adaptation (`CPU / iGPU`, `4 GB VRAM`, `6–8 GB VRAM`, `12 GB+ / Apple Silicon`):** Detects local NVIDIA/AMD/Intel GPUs, Apple Silicon unified memory, RAM, and CPU cores 100% offline (ignoring weak iGPUs when a discrete GPU is present) and dynamically tunes Ollama GPU layer offload (`num_gpu`), CPU thread count (`num_thread`), context window (`num_ctx`), chunk size, and `bge-m3` CPU/GPU placement—with instant manual override persisted in SQLite via **Settings** or `SUMMARY_HARDWARE_OVERRIDE`, on-demand re-detection (`POST /api/hardware/refresh`), and live job cancellation (`POST /api/jobs/{id}/cancel`). Pipeline execution remains phased (Whisper ASR + VRAM release → LLM Extraction → batched `bge-m3` Embeddings → LLM Scoring/Synthesis/Verification) to prevent VRAM/RAM thrashing across all tiers.
+- **Interactive Split-View, Inline Editing & Multi-Format Export:** Click any bullet or `[14:10]` (or `[#8]` when untimed) citation chip to scroll and highlight the exact utterance, compare 2 roles side-by-side, edit bullets/owners/deadlines inline, and export minutes to **Markdown (`.md`)**, **Word (`.docx`)**, or **JSON (`.json`)**, plus raw transcripts to **`.txt`** or **`.vtt`**.
 - **Reproducible Ablation Evaluation Harness (`eval/`):** Includes 8 manually annotated PL/EN/Ponglish transcripts (including a ~4,600-word quarterly sync), an **AMI Meeting Corpus** adapter, and automated Recall/Precision/NDCG/Role-Lift/Grounding benchmarks.
 
 ---
@@ -254,7 +256,7 @@ flowchart TD
 
     POOL --> P5["5. Hybrid Scoring (global_importance + role_relevance)"]
     P5 --> P6["6. Quota Selection (Global Must-Have + For You + Other)"]
-    P6 --> P7["7. 6-Section Synthesis (MinutesDocument + [Uxxx] citations)"]
+    P6 --> P7["7. 6-Section Synthesis (MinutesDocument + [14:10]/[#8] citations)"]
     P7 --> P8["8. Two-Stage Grounding & Hallucination Verification"]
     P8 --> OUT["Split-View UI / Inline Editor / 2-Role Compare / MD, DOCX, JSON / TXT, VTT"]
 ```
@@ -263,9 +265,9 @@ flowchart TD
 
 0. **Local Audio/Video Transcription (`backend/app/asr/`, optional for media inputs):** Decodes audio/video via `faster-whisper` + bundled `PyAV`, streams live `transcribing` SSE progress (`mm:ss / mm:ss`), converts timestamped segments into normalized `U001..Un` utterances, deletes the temporary media file in `finally:`, and releases Whisper VRAM/RAM before Ollama runs.
 1. **Preprocessing & Utterance Anchoring (`backend/app/parsers/`):** Normalizes speakers, merges consecutive short turns (`gap <= 3.0s`), gently strips filler tokens (`yyy`, `eee`, `uhm`, `umm`, `hmm`) without mangling real words, detects language (`pl`/`en`/`mixed`), assigns sequential codes (`U001..Un`), and computes exact `(start_char, end_char)` spans into `canonical_text`.
-2. **Chunking (`backend/app/pipeline/chunker.py`):** Splits strictly along utterance boundaries into ~1,800-token chunks with a 2-utterance overlap to fit comfortably within `num_ctx=4096`.
+2. **Chunking (`backend/app/pipeline/chunker.py`):** Splits strictly along utterance boundaries into ~1,800-token chunks with a 2-utterance overlap (`chunk_overlap_utterances=2`) to fit comfortably within `num_ctx=4096`.
 3. **Map Extraction (`backend/app/pipeline/extractor.py`):** Extracts role-agnostic structured facts (`decision`, `action_item`, `risk`, `open_question`, `metric`, `discussion_point`) with `temperature=0.05`, domain glossary injection, and immediate rejection of any `utterance_codes` not present in the source chunk.
-4. **Reduce & Deduplication (`backend/app/pipeline/reducer.py`):** Computes all fact embeddings in a single batched `bge-m3` call, clusters compatible duplicates (`cos >= 0.84`), auto-merges near-identical clusters deterministically (`cos >= 0.93`), and uses concise LLM merge for `0.84–0.93`—always taking the union of `utterance_codes` and `max(base_global_importance)`.
+4. **Reduce & Deduplication (`backend/app/pipeline/reducer.py`):** Computes all fact embeddings in a single batched `bge-m3` call, clusters compatible duplicates (`cos >= 0.84`; risk deduplication threshold `0.86`), and merges clusters deterministically by default (`use_llm_reduce_merge=False`; optional LLM merge for `0.84–0.93` can be enabled via `SUMMARY_USE_LLM_REDUCE_MERGE=true`)—always taking the union of `utterance_codes` and `max(base_global_importance)`.
 5. **SQLite Cache + Optional Role Deep Scan (`backend/app/db/`, `backend/app/pipeline/deep_scan.py`):** Persists utterances, chunks, base facts, and float32 embedding BLOBs in SQLite. When **Role Deep Scan** is enabled, retrieves top-$K$ role-relevant chunks and runs targeted extraction for niche role facts not yet in the base pool (cached per `(meeting_id, role_hash)`).
 6. **Hybrid Scoring (`backend/app/pipeline/scorer.py`):**
    - `global_importance` $\in [0, 1]$: blends deterministic heuristics (fact type weights, owner/deadline completeness, multi-utterance consensus bonus) with LLM base importance (`w_heur=0.5`, `w_llm_global=0.5`).
@@ -282,7 +284,7 @@ flowchart TD
 
 ### Automatic 4-Tier Hardware Adaptation
 
-BriefLocal automatically detects your local compute hardware 100% offline on startup (`GET/PUT/POST /api/hardware`) and adapts Ollama inference, embedding placement, and chunk sizes dynamically without restarting:
+BriefLocal automatically detects your local compute hardware 100% offline on startup (`GET /api/hardware`, `PUT /api/hardware`, `POST /api/hardware/refresh`) and adapts Ollama inference, embedding placement, and chunk sizes dynamically without restarting:
 
 | Hardware Tier   | Detected Hardware                                              | Chat `num_gpu`                                                | `bge-m3` Embeddings                     | `num_ctx` / Chunk   | Recommended Profile & ASR                             |
 | --------------- | -------------------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------- | ------------------- | ----------------------------------------------------- |
@@ -409,37 +411,60 @@ cargo install tauri-cli --version "^2"
 
 1. **Upload Text or Audio/Video:** Drag & drop `.txt`, `.vtt`, `.srt`, `.docx`, or audio/video (`.mp3`, `.wav`, `.m4a`, `.mp4`, `.webm`, `.ogg`, `.flac`), or paste raw text. Choose a role profile, Ollama model profile, Whisper ASR profile (for media files), output language (`auto` / `pl` / `en`), and optional toggles (**Role Deep Scan**, **LLM Verification**, **Strict Mode**, **Single-Prompt Baseline**).
 2. **Pre-Download Whisper Models (Optional):** In **Settings → Transkrypcja audio (Whisper)**, inspect active compute device (`CUDA` / `CPU`), local cache directory, and download `small` or `large-v3-turbo` once for 100% offline transcription.
-3. **Live SSE Progress:** Watch stage-by-stage progress (`Transcribing (mm:ss / mm:ss)` for audio/video → `Parsing → Chunking → Map → Reduce → Scoring → Synthesis → Verification`).
-4. **Split-View Review & Citation Grounding:** Inspect all 6 minutes sections with verification badges (`supported` / `partial` / `unsupported`), hover score pills (`Global | Role`), and click any `[Uxxx]` citation chip to jump to and highlight the source utterance.
+3. **Live SSE Progress & Cancellation:** Watch stage-by-stage progress (`Transcribing (mm:ss / mm:ss)` for audio/video → `Parsing → Chunking → Map → Reduce → Scoring → Synthesis → Verification`), with support for cancelling active jobs via `POST /api/jobs/{id}/cancel`.
+4. **Split-View Review & Citation Grounding:** Inspect all 6 minutes sections with clean editorial verification cues (fully `supported` bullets stay clutter-free without green badges; discreet warning tags highlight only `partial` or `unsupported` bullets), toggleable scoring details (`Global | Role`), and clickable `[14:10]` (or `[#8]` when untimed) citation chips to jump to and highlight the source utterance.
 5. **Inline Editing, Instant Role Switch & Export:** Edit bullets/owners/deadlines inline, switch roles instantly from SQLite cache (never re-running Whisper), compare 2 roles side-by-side, export minutes as `.md` / `.docx` / `.json`, and export the generated transcript as `.txt` or `.vtt`.
 
-### CLI Commands (`backend/cli.py`)
+### CLI Commands (`backend/cli.py` / `brieflocal`)
+
+Installed as the `brieflocal` console script (`uv run brieflocal ...`) or invocable via `uv run python -m backend.cli ...`:
 
 ```powershell
 # Start local web server on 127.0.0.1:8000 (optional --data-dir override)
-uv run python -m backend.cli serve --data-dir .\data
+uv run brieflocal serve --data-dir .\data
 
 # Check local Ollama reachability and installed models
-uv run python -m backend.cli health
+uv run brieflocal health
 
 # List configured role profiles
-uv run python -m backend.cli roles
+uv run brieflocal roles
 
 # Generate meeting minutes from a transcript or audio/video file
 uv run python -m backend.cli summarize eval/datasets/01_pl_sprint_planning/transcript.vtt `
   --role preset-dev `
   --model-profile fast_4gb `
+  --language auto `
   --format md `
   --output minutes_dev.md
 
 # Audio/video input with Whisper transcription + Role Deep Scan + strict verification
 uv run python -m backend.cli summarize path/to/recording.mp4 `
   --role preset-em `
+  --asr-profile large-v3-turbo `
   --deep-scan `
   --strict `
   --format docx `
   --output minutes_em.docx
 ```
+
+**All `summarize` flags:**
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--role`, `-r` | `preset-pm` | Role profile ID or display name (e.g., `preset-dev`, `preset-exec`) |
+| `--model-profile`, `-m` | `fast_4gb` | Configured local Ollama model profile (`fast_4gb`, `polish_7b`, `quality_8b`) |
+| `--output`, `-o` | _stdout_ | Output file path (`.md`, `.docx`, `.json`; required for `--format docx`) |
+| `--format`, `-f` | `md` | Export format: `md`, `docx`, or `json` |
+| `--language`, `-l` | `auto` | Output language: `auto`, `pl`, or `en` |
+| `--asr-profile` | `small` | Local Whisper ASR profile for audio/video files (`small` or `large-v3-turbo`) |
+| `--deep-scan` | `false` | Enable Role Deep Scan for niche role-specific facts |
+| `--baseline` | `false` | Use single-prompt baseline mode instead of the Map–Reduce pipeline |
+| `--strict` | `false` | Strict verification mode (drop `unsupported` bullets) |
+| `--no-llm-verify` | `false` | Disable Stage-2 LLM faithfulness verification (keep Stage-1 deterministic check) |
+| `--mock` | `false` | Run offline with deterministic `MockLLMClient` / `MockASRProvider` |
+| `--title` | _file stem_ | Optional meeting title override |
+| `--db-path` | `data/summary.db` | Optional custom SQLite database path |
+| `--data-dir` | `None` | Optional persistent data directory for `summary.db` and `whisper_cache/` |
 
 ### Evaluation Harness & Ablation Studies (`eval/`)
 
@@ -447,9 +472,9 @@ uv run python -m backend.cli summarize path/to/recording.mp4 `
 # Fast offline dry run using MockLLMClient (writes report.md, results.csv, results.json)
 uv run python -m eval.run_eval --mock --output-dir eval/reports/mock_run
 
-# Live ablation benchmark on local Ollama across models
+# Live ablation benchmark on local Ollama across variants (including pipeline_fast) and models
 uv run python -m eval.run_eval `
-  --variants baseline_single_prompt,pipeline_llm_only,pipeline_hybrid,pipeline_hybrid_deep_scan `
+  --variants baseline_single_prompt,pipeline_fast,pipeline_llm_only,pipeline_hybrid,pipeline_hybrid_deep_scan `
   --models fast_4gb,polish_7b `
   --output-dir eval/reports/live_benchmark
 
@@ -510,25 +535,25 @@ Summary/
 │   └── build_desktop.ps1         # 3-stage desktop builder (Vite -> PyInstaller -> Tauri NSIS)
 ├── src-tauri/
 │   ├── Cargo.toml                # Tauri v2 desktop crate (tauri, tauri-plugin-shell)
-│   ├── tauri.conf.json           # Window, bundle, NSIS, and externalBin sidecar config
+│   ├── tauri.conf.json           # Window, loopback-only CSP, bundle, NSIS, and externalBin sidecar config
 │   ├── capabilities/default.json # Minimal Tauri v2 capabilities (core + sidecar execute)
 │   ├── icons/                    # Local BriefLocal PNG/ICO application icons
-│   └── src/                      # main.rs + lib.rs (ephemeral port, sidecar lifecycle, get_backend_url)
+│   └── src/                      # main.rs + lib.rs (ephemeral port, X-BriefLocal-Token, Windows Job Object, sidecar lifecycle)
 ├── backend/
-│   ├── cli.py                    # Typer CLI (serve, summarize, roles, health)
+│   ├── cli.py                    # Typer CLI (serve, summarize, roles, health; console script: brieflocal)
 │   ├── sidecar_entry.py          # PyInstaller sidecar entrypoint (--host, --port, --data-dir)
 │   ├── app/
-│   │   ├── main.py               # FastAPI app factory (loopback + Tauri CORS + static UI)
+│   │   ├── main.py               # FastAPI app factory (loopback + Tauri CORS, X-BriefLocal-Token auth, static UI)
 │   │   ├── config.py             # Ollama & Whisper profiles, SUMMARY_DATA_DIR, SUMMARY_HARDWARE_OVERRIDE, offline guards
 │   │   ├── hardware.py           # Zero-dependency offline hardware detector & 4-tier adaptive runtime tuner
 │   │   ├── asr/                  # ASRProvider protocol, FasterWhisperProvider, MockASRProvider
 │   │   ├── models/               # Shared Pydantic v2 schemas (minutes + ASR)
-│   │   ├── db/                   # SQLite schema, repositories, embedding BLOB cache, 5 presets
+│   │   ├── db/                   # SQLite schema (incl. app_settings), repositories, embedding BLOB cache, 5 presets
 │   │   ├── llm/                  # Async LLMClient protocol, OllamaClient, MockLLMClient
 │   │   ├── parsers/              # .txt, .vtt, .srt, .docx parsers & U001..Un normalizer
 │   │   ├── pipeline/             # baseline, chunker, extractor, reducer, deep_scan, scorer, selector, synthesizer, verifier, orchestrator
 │   │   ├── exporters/            # Minutes (.md, .docx, .json) + transcript (.txt, .vtt) exporters
-│   │   └── api/                  # REST endpoints (/api/asr/*, /api/meetings/from-audio, etc.) + SSE JobManager
+│   │   └── api/                  # REST endpoints (/api/asr/*, /api/hardware/refresh, /api/jobs/{id}/cancel, /api/meetings/from-audio) + SSE JobManager
 │   └── tests/                    # Unit, integration, ASR v2, and optional live_ollama tests
 ├── frontend/                     # React 19 + Vite 6 + TypeScript + Tailwind CSS v4 (100% offline)
 └── eval/

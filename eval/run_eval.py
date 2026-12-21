@@ -26,10 +26,12 @@ from backend.app.db import (
     RoleRepository,
 )
 from backend.app.llm import LLMClient, MockLLMClient, OllamaClient
+from backend.app.llm.client import _UNSET, _UnsetType, accepts_kwarg
 from backend.app.models.schemas import (
     GlossaryTermCreate,
     MinutesDocument,
     PipelineConfig,
+    Utterance,
 )
 from backend.app.parsers import parse_transcript
 from eval import DATASETS_DIR, load_dataset, load_manifest
@@ -48,6 +50,7 @@ T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_VARIANTS: tuple[str, ...] = (
     "baseline_single_prompt",
+    "pipeline_fast",
     "pipeline_llm_only",
     "pipeline_hybrid",
     "pipeline_hybrid_deep_scan",
@@ -66,6 +69,7 @@ CSV_FIELDNAMES: tuple[str, ...] = (
     "action_owner_accuracy",
     "action_deadline_accuracy",
     "risk_recall",
+    "risk_recall_eligible",
     "role_ndcg_at_k",
     "role_personalization_lift",
     "grounding_rate",
@@ -97,10 +101,14 @@ class CountingLLMClient:
     def __init__(self, inner: LLMClient) -> None:
         self._inner = inner
         self.chat_calls: int = 0
+        self.chat_json_calls: int = 0
+        self.chat_text_calls: int = 0
         self.embed_calls: int = 0
 
     def reset_counters(self) -> None:
         self.chat_calls = 0
+        self.chat_json_calls = 0
+        self.chat_text_calls = 0
         self.embed_calls = 0
 
     async def chat_json(
@@ -110,22 +118,28 @@ class CountingLLMClient:
         *,
         temperature: float = 0.1,
         num_ctx: int | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
+        num_thread: int | None = None,
+        num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
-        num_gpu: int | None = None,
-        num_predict: int | None = None,
     ) -> T:
         self.chat_calls += 1
-        return await self._inner.chat_json(
-            messages,
-            schema_model,
-            temperature=temperature,
-            num_ctx=num_ctx,
-            model=model,
-            think=think,
-            num_gpu=num_gpu,
-            num_predict=num_predict,
-        )
+        self.chat_json_calls += 1
+        kwargs: dict[str, Any] = {
+            "temperature": temperature,
+            "num_ctx": num_ctx,
+            "model": model,
+            "think": think,
+            "num_predict": num_predict,
+        }
+        if not isinstance(num_gpu, _UnsetType) and accepts_kwarg(
+            self._inner.chat_json, "num_gpu"
+        ):
+            kwargs["num_gpu"] = num_gpu
+        if num_thread is not None and accepts_kwarg(self._inner.chat_json, "num_thread"):
+            kwargs["num_thread"] = num_thread
+        return await self._inner.chat_json(messages, schema_model, **kwargs)
 
     async def chat_text(
         self,
@@ -133,29 +147,41 @@ class CountingLLMClient:
         *,
         temperature: float = 0.2,
         num_ctx: int | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
+        num_thread: int | None = None,
+        num_predict: int | None = None,
         model: str | None = None,
         think: bool | None = None,
-        num_gpu: int | None = None,
-        num_predict: int | None = None,
     ) -> str:
         self.chat_calls += 1
-        return await self._inner.chat_text(
-            messages,
-            temperature=temperature,
-            num_ctx=num_ctx,
-            model=model,
-            think=think,
-            num_gpu=num_gpu,
-            num_predict=num_predict,
-        )
+        self.chat_text_calls += 1
+        kwargs: dict[str, Any] = {
+            "temperature": temperature,
+            "num_ctx": num_ctx,
+            "model": model,
+            "think": think,
+            "num_predict": num_predict,
+        }
+        if not isinstance(num_gpu, _UnsetType) and accepts_kwarg(
+            self._inner.chat_text, "num_gpu"
+        ):
+            kwargs["num_gpu"] = num_gpu
+        if num_thread is not None and accepts_kwarg(self._inner.chat_text, "num_thread"):
+            kwargs["num_thread"] = num_thread
+        return await self._inner.chat_text(messages, **kwargs)
 
     async def embed_batch(
         self,
         texts: list[str],
         *,
         model: str | None = None,
+        num_gpu: int | None | _UnsetType = _UNSET,
     ) -> list[list[float]]:
         self.embed_calls += 1
+        if not isinstance(num_gpu, _UnsetType) and accepts_kwarg(
+            self._inner.embed_batch, "num_gpu"
+        ):
+            return await self._inner.embed_batch(texts, model=model, num_gpu=num_gpu)
         return await self._inner.embed_batch(texts, model=model)
 
     async def health_check(self) -> bool:
@@ -163,6 +189,12 @@ class CountingLLMClient:
 
     async def list_models(self) -> list[str]:
         return await self._inner.list_models()
+
+    async def list_model_sizes(self) -> dict[str, float]:
+        list_sizes = getattr(self._inner, "list_model_sizes", None)
+        if callable(list_sizes):
+            return await list_sizes()
+        return {}
 
 
 def build_variant_config(
@@ -191,6 +223,20 @@ def build_variant_config(
             enable_embeddings=False,
             force_reextract=False,
             mode="baseline",
+        )
+    if variant == "pipeline_fast":
+        return PipelineConfig(
+            model_profile=model_profile,
+            model_name=model_name,
+            output_language="auto",
+            enable_deep_scan=False,
+            enable_llm_verification=False,
+            strict_verification=strict_verification,
+            enable_llm_scoring=False,
+            enable_embeddings=True,
+            fast_synthesis=True,
+            force_reextract=False,
+            mode="pipeline",
         )
     if variant == "pipeline_llm_only":
         return PipelineConfig(
@@ -471,6 +517,8 @@ async def run_evaluation(
         tuple[
             EvalDatasetCase,
             str,
+            list[str] | None,
+            list[Utterance],
             str,
             str,
             MinutesDocument,
@@ -493,6 +541,7 @@ async def run_evaluation(
                     db = Database(db_path)
                     db.init_db(seed_presets=True)
                     meeting_repo = MeetingRepository(db)
+                    role_repo = RoleRepository(db)
                     orchestrator = _instantiate_orchestrator(
                         db, counting_llm, resolved_settings
                     )
@@ -528,6 +577,12 @@ async def run_evaluation(
                             roles_to_run = roles_to_run[:limit_roles]
 
                         for role_id in roles_to_run:
+                            role_profile = role_repo.get_role(role_id)
+                            role_always_include = (
+                                list(role_profile.always_include)
+                                if role_profile is not None
+                                else None
+                            )
                             counting_llm.reset_counters()
                             t0 = time.perf_counter()
                             run_detail = await orchestrator.run_meeting_minutes(
@@ -544,6 +599,8 @@ async def run_evaluation(
                                 (
                                     case,
                                     role_id,
+                                    role_always_include,
+                                    list(meeting.utterances),
                                     variant,
                                     model_spec,
                                     doc,
@@ -572,6 +629,8 @@ async def run_evaluation(
     for (
         case,
         role_id,
+        role_always_include,
+        utterances,
         variant,
         model_spec,
         doc,
@@ -591,6 +650,8 @@ async def run_evaluation(
             llm_calls=chat_calls,
             embed_calls=embed_calls,
             embeddings=scoring_embeddings,
+            role_always_include=role_always_include,
+            utterances=utterances,
         )
         results.append(eval_row)
 
@@ -625,11 +686,15 @@ async def run_evaluation(
     }
 
 
-def _fmt_pct(val: float) -> str:
+def _fmt_pct(val: float | None) -> str:
+    if val is None:
+        return "—"
     return f"{val * 100:.1f}%"
 
 
-def _fmt_delta_pct(val: float) -> str:
+def _fmt_delta_pct(val: float | None) -> str:
+    if val is None:
+        return "—"
     sign = "+" if val >= 0 else ""
     return f"{sign}{val * 100:.1f} pp"
 
@@ -652,8 +717,9 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
         "## 1. Variant Comparison (Ablation Study)",
         "",
         "| Variant | Runs | Dec P | Dec R | Dec F1 | Act R | Owner Acc | Deadline Acc "
-        "| Risk R | Role NDCG@10 | Role Lift | Grounding | Halluc. | Avg Lat (s) | Avg LLM Calls |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Risk R | Risk R (Elig.) | Role NDCG@10 | Role Lift | Grounding | Halluc. "
+        "| Avg Lat (s) | Avg LLM Calls |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in payload["by_variant"]:
         lines.append(
@@ -665,6 +731,7 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
             f"| {_fmt_pct(row['action_owner_accuracy'])} "
             f"| {_fmt_pct(row['action_deadline_accuracy'])} "
             f"| {_fmt_pct(row['risk_recall'])} "
+            f"| {_fmt_pct(row.get('risk_recall_eligible'))} "
             f"| {row['role_ndcg_at_k']:.3f} "
             f"| {row['role_personalization_lift']:+.3f} "
             f"| {_fmt_pct(row['grounding_rate'])} "
@@ -672,6 +739,14 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
             f"| {row['latency_sec']:.2f} "
             f"| {row['llm_calls']:.1f} |"
         )
+    lines.extend(
+        [
+            "",
+            "> **Note:** `Owner Acc` and `Deadline Acc` exclude runs with zero eligible matched "
+            "action items (`—` when none are eligible). `Risk R (Elig.)` excludes roles that "
+            "intentionally omit `risk` from `always_include` (e.g. `preset-sales`).",
+        ]
+    )
 
     if payload["ablation_deltas"]:
         lines.extend(
@@ -792,7 +867,9 @@ def write_eval_outputs(payload: dict[str, Any], output_dir: Path) -> dict[str, P
         writer = csv.DictWriter(fh, fieldnames=list(CSV_FIELDNAMES))
         writer.writeheader()
         for run in payload["runs"]:
-            writer.writerow({k: run.get(k, "") for k in CSV_FIELDNAMES})
+            writer.writerow(
+                {k: ("" if run.get(k) is None else run.get(k)) for k in CSV_FIELDNAMES}
+            )
 
     return {
         "report_md": report_path,

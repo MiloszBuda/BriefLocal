@@ -12,7 +12,14 @@ from typing import Any
 
 import numpy as np
 
-from backend.app.models.schemas import ActionItem, BulletItem, MinutesDocument
+from backend.app.db.seed import PRESET_ROLES
+from backend.app.models.schemas import ActionItem, BulletItem, MinutesDocument, Utterance
+
+LEXICAL_MATCH_THRESHOLD: float = 0.35
+EMBEDDING_MATCH_THRESHOLD: float = 0.68
+_PRESET_ALWAYS_INCLUDE: dict[str, frozenset[str]] = {
+    role.id: frozenset(role.always_include) for role in PRESET_ROLES
+}
 
 _WORD_RE = re.compile(r"[a-z0-9ąćęłńóśźż]+")
 _POLISH_FOLD_TABLE = str.maketrans(
@@ -100,9 +107,10 @@ class RunEvalMetrics:
     decision_precision: float = 0.0
     decision_f1: float = 0.0
     action_item_recall: float = 0.0
-    action_owner_accuracy: float = 0.0
-    action_deadline_accuracy: float = 0.0
+    action_owner_accuracy: float | None = None
+    action_deadline_accuracy: float | None = None
     risk_recall: float = 0.0
+    risk_recall_eligible: float | None = None
     role_personalization_lift: float = 0.0
     role_ndcg_at_k: float = 0.0
     grounding_rate: float = 0.0
@@ -224,12 +232,20 @@ def semantic_match_score(
     keywords: Sequence[str] | None = None,
     pred_embedding: Sequence[float] | np.ndarray | None = None,
     gold_embedding: Sequence[float] | np.ndarray | None = None,
+    embedding_threshold: float = EMBEDDING_MATCH_THRESHOLD,
 ) -> float:
-    """Compute similarity using ``bge-m3`` cosine when available, else lexical/keyword score."""
+    """Compute similarity using calibrated ``bge-m3`` cosine, else lexical/keyword score.
+
+    Dense multilingual embeddings (e.g. ``bge-m3``) exhibit cosine anisotropy where unrelated
+    sentences routinely score ``~0.44–0.46``. Embedding similarity therefore contributes only
+    when ``cos >= embedding_threshold`` (default ``0.68``); below that floor, matching falls
+    back cleanly to lexical/keyword similarity (default threshold ``0.35``).
+    """
     lex = lexical_similarity(pred_text, gold_text, keywords=keywords)
     if pred_embedding is not None and gold_embedding is not None:
         cos = max(0.0, cosine_similarity(pred_embedding, gold_embedding))
-        return min(1.0, max(cos, 0.60 * cos + 0.40 * lex, lex))
+        if cos >= embedding_threshold:
+            return min(1.0, max(cos, 0.60 * cos + 0.40 * lex, lex))
     return lex
 
 
@@ -339,7 +355,8 @@ def compute_role_ndcg_at_k(
     *,
     k: int = 10,
     embeddings: Mapping[str, Sequence[float]] | None = None,
-    match_threshold: float = 0.35,
+    match_threshold: float = LEXICAL_MATCH_THRESHOLD,
+    embedding_threshold: float = EMBEDDING_MATCH_THRESHOLD,
 ) -> float:
     """Compute NDCG@K measuring how highly a role's ``must_surface`` items rank."""
     must_surface = [s for s in role_gold_entry.get("must_surface", []) if s and s.strip()]
@@ -351,6 +368,7 @@ def compute_role_ndcg_at_k(
     if not ranked:
         return 0.0
 
+    effective_emb_threshold = max(embedding_threshold, match_threshold)
     used_must: set[int] = set()
     gains: list[float] = []
 
@@ -368,6 +386,7 @@ def compute_role_ndcg_at_k(
                 target,
                 pred_embedding=b_emb,
                 gold_embedding=t_emb,
+                embedding_threshold=effective_emb_threshold,
             )
             if score > best_must_score:
                 best_must_score = score
@@ -381,6 +400,7 @@ def compute_role_ndcg_at_k(
                 low_item,
                 pred_embedding=b_emb,
                 gold_embedding=l_emb,
+                embedding_threshold=effective_emb_threshold,
             )
             if score > best_low_score:
                 best_low_score = score
@@ -414,7 +434,8 @@ def compute_role_personalization_lift(
     contrasting_docs: Sequence[MinutesDocument] | None = None,
     k: int = 10,
     embeddings: Mapping[str, Sequence[float]] | None = None,
-    match_threshold: float = 0.35,
+    match_threshold: float = LEXICAL_MATCH_THRESHOLD,
+    embedding_threshold: float = EMBEDDING_MATCH_THRESHOLD,
 ) -> float:
     """Compute role personalization lift.
 
@@ -422,12 +443,14 @@ def compute_role_personalization_lift(
     provided, returns ``NDCG@K(target_doc, target_role) - mean(NDCG@K(other_doc, target_role))``.
     Otherwise, returns ``must_surface_hit_rate_in_top_k - low_priority_hit_rate_in_top_k``.
     """
+    effective_emb_threshold = max(embedding_threshold, match_threshold)
     own_ndcg = compute_role_ndcg_at_k(
         target_doc,
         role_gold_entry,
         k=k,
         embeddings=embeddings,
         match_threshold=match_threshold,
+        embedding_threshold=effective_emb_threshold,
     )
     if contrasting_docs:
         other_scores = [
@@ -437,6 +460,7 @@ def compute_role_personalization_lift(
                 k=k,
                 embeddings=embeddings,
                 match_threshold=match_threshold,
+                embedding_threshold=effective_emb_threshold,
             )
             for other_doc in contrasting_docs
         ]
@@ -461,12 +485,26 @@ def compute_role_personalization_lift(
                 targets[g],
                 pred_embedding=embeddings.get(ranked[p].text) if embeddings else None,
                 gold_embedding=embeddings.get(targets[g]) if embeddings else None,
+                embedding_threshold=effective_emb_threshold,
             ),
             threshold=match_threshold,
         )
         return len(matches) / len(targets)
 
     return _hit_rate(must_surface) - _hit_rate(low_priority)
+
+
+def _role_includes_risks(
+    role_id: str,
+    role_always_include: Sequence[str] | None = None,
+) -> bool:
+    """Return True when the role keeps ``risk`` in ``always_include``."""
+    if role_always_include is not None:
+        return "risk" in {str(item).strip().lower() for item in role_always_include}
+    preset_types = _PRESET_ALWAYS_INCLUDE.get(role_id)
+    if preset_types is not None:
+        return "risk" in preset_types
+    return True
 
 
 def evaluate_minutes_run(
@@ -482,16 +520,34 @@ def evaluate_minutes_run(
     embed_calls: int = 0,
     contrasting_docs: Sequence[MinutesDocument] | None = None,
     embeddings: Mapping[str, Sequence[float]] | None = None,
-    match_threshold: float = 0.35,
+    match_threshold: float = LEXICAL_MATCH_THRESHOLD,
+    embedding_threshold: float = EMBEDDING_MATCH_THRESHOLD,
     ndcg_k: int = 10,
+    role_always_include: Sequence[str] | None = None,
+    utterances: Sequence[Utterance] | None = None,
 ) -> RunEvalMetrics:
     """Evaluate a generated ``MinutesDocument`` against a dataset's ``gold.json``."""
     run_metrics = run_metrics or {}
+    effective_emb_threshold = max(embedding_threshold, match_threshold)
+
+    # Ensure Stage-1 deterministic grounding parity if an unverified document is evaluated
+    # with source utterances available.
+    eval_doc = doc
+    if utterances is not None:
+        initial_bullets = collect_ranked_bullets(doc)
+        if any(b.verification_status == "unverified" for b in initial_bullets):
+            from backend.app.pipeline.verifier import ground_and_verify_deterministic
+
+            eval_doc, _ = ground_and_verify_deterministic(
+                doc,
+                utterances,
+                strict_verification=False,
+            )
 
     # 1. Decisions (Precision / Recall / F1)
     gold_decisions: list[dict[str, Any]] = list(gold.get("gold_decisions", []))
     pred_decisions = _dedupe_bullets(
-        [*doc.decisions, *(b for b in doc.for_you if b.fact_type == "decision")]
+        [*eval_doc.decisions, *(b for b in eval_doc.for_you if b.fact_type == "decision")]
     )
     dec_matches = greedy_bipartite_match(
         len(pred_decisions),
@@ -504,6 +560,7 @@ def evaluate_minutes_run(
             gold_embedding=(
                 embeddings.get(str(gold_decisions[g].get("text", ""))) if embeddings else None
             ),
+            embedding_threshold=effective_emb_threshold,
         ),
         threshold=match_threshold,
     )
@@ -523,9 +580,9 @@ def evaluate_minutes_run(
 
     # 2. Action Items (Recall, Owner Accuracy, Deadline Accuracy)
     gold_actions: list[dict[str, Any]] = list(gold.get("gold_action_items", []))
-    pred_actions: list[ActionItem | BulletItem] = list(doc.action_items)
-    seen_action_texts = {fold_text(a.task or a.text).strip() for a in doc.action_items}
-    for b in doc.for_you:
+    pred_actions: list[ActionItem | BulletItem] = list(eval_doc.action_items)
+    seen_action_texts = {fold_text(a.task or a.text).strip() for a in eval_doc.action_items}
+    for b in eval_doc.for_you:
         if b.fact_type == "action_item":
             key = fold_text(b.text).strip()
             if key and key not in seen_action_texts:
@@ -548,6 +605,7 @@ def evaluate_minutes_run(
             gold_embedding=(
                 embeddings.get(str(gold_actions[g].get("task", ""))) if embeddings else None
             ),
+            embedding_threshold=effective_emb_threshold,
         ),
         threshold=match_threshold,
     )
@@ -571,13 +629,17 @@ def evaluate_minutes_run(
             if _match_deadline(pred_act, str(gold_deadline)):
                 deadline_hits += 1
 
-    owner_acc = owner_hits / owner_eligible if owner_eligible > 0 else 0.0
-    deadline_acc = deadline_hits / deadline_eligible if deadline_eligible > 0 else 0.0
+    owner_acc: float | None = (
+        round(owner_hits / owner_eligible, 4) if owner_eligible > 0 else None
+    )
+    deadline_acc: float | None = (
+        round(deadline_hits / deadline_eligible, 4) if deadline_eligible > 0 else None
+    )
 
-    # 3. Risks (Recall)
+    # 3. Risks (Recall + role-aware eligible recall)
     gold_risks: list[dict[str, Any]] = list(gold.get("gold_risks", []))
     pred_risks = _dedupe_bullets(
-        [*doc.risks_and_questions, *(b for b in doc.for_you if b.fact_type == "risk")]
+        [*eval_doc.risks_and_questions, *(b for b in eval_doc.for_you if b.fact_type == "risk")]
     )
     risk_matches = greedy_bipartite_match(
         len(pred_risks),
@@ -590,32 +652,40 @@ def evaluate_minutes_run(
             gold_embedding=(
                 embeddings.get(str(gold_risks[g].get("text", ""))) if embeddings else None
             ),
+            embedding_threshold=effective_emb_threshold,
         ),
         threshold=match_threshold,
     )
     risk_recall = len(risk_matches) / len(gold_risks) if gold_risks else 1.0
+    risk_recall_eligible: float | None = (
+        round(risk_recall, 4)
+        if _role_includes_risks(role_id, role_always_include=role_always_include)
+        else None
+    )
 
     # 4. Role Personalization (NDCG@K & Lift)
     role_gold_map: Mapping[str, Any] = gold.get("role_gold", {})
     role_gold_entry = role_gold_map.get(role_id, {})
     role_ndcg = compute_role_ndcg_at_k(
-        doc,
+        eval_doc,
         role_gold_entry,
         k=ndcg_k,
         embeddings=embeddings,
         match_threshold=match_threshold,
+        embedding_threshold=effective_emb_threshold,
     )
     role_lift = compute_role_personalization_lift(
-        doc,
+        eval_doc,
         role_gold_entry,
         contrasting_docs=contrasting_docs,
         k=ndcg_k,
         embeddings=embeddings,
         match_threshold=match_threshold,
+        embedding_threshold=effective_emb_threshold,
     )
 
     # 5. Grounding & Hallucination Rate
-    all_bullets = collect_ranked_bullets(doc)
+    all_bullets = collect_ranked_bullets(eval_doc)
     total_bullets = len(all_bullets)
     dropped_unsupported = int(run_metrics.get("dropped_unsupported_count", 0) or 0)
     supported_grounded = sum(
@@ -662,9 +732,10 @@ def evaluate_minutes_run(
         decision_precision=round(dec_precision, 4),
         decision_f1=round(dec_f1, 4),
         action_item_recall=round(act_recall, 4),
-        action_owner_accuracy=round(owner_acc, 4),
-        action_deadline_accuracy=round(deadline_acc, 4),
+        action_owner_accuracy=owner_acc,
+        action_deadline_accuracy=deadline_acc,
         risk_recall=round(risk_recall, 4),
+        risk_recall_eligible=risk_recall_eligible,
         role_personalization_lift=round(role_lift, 4),
         role_ndcg_at_k=round(role_ndcg, 4),
         grounding_rate=round(grounding_rate, 4),
@@ -684,10 +755,12 @@ def update_cross_role_lifts(
     gold_by_meeting: Mapping[str, Mapping[str, Any]],
     *,
     embeddings: Mapping[str, Sequence[float]] | None = None,
-    match_threshold: float = 0.35,
+    match_threshold: float = LEXICAL_MATCH_THRESHOLD,
+    embedding_threshold: float = EMBEDDING_MATCH_THRESHOLD,
     ndcg_k: int = 10,
 ) -> None:
     """Recompute ``role_personalization_lift`` using contrasting roles from the same run group."""
+    effective_emb_threshold = max(embedding_threshold, match_threshold)
     groups: dict[tuple[str, str, str], list[RunEvalMetrics]] = defaultdict(list)
     for res in results:
         groups[(res.meeting_id, res.variant, res.model_label)].append(res)
@@ -716,6 +789,7 @@ def update_cross_role_lifts(
                 k=ndcg_k,
                 embeddings=embeddings,
                 match_threshold=match_threshold,
+                embedding_threshold=effective_emb_threshold,
             )
             item.role_personalization_lift = round(lift, 4)
 
@@ -728,12 +802,21 @@ _AGG_FIELDS = (
     "action_owner_accuracy",
     "action_deadline_accuracy",
     "risk_recall",
+    "risk_recall_eligible",
     "role_ndcg_at_k",
     "role_personalization_lift",
     "grounding_rate",
     "hallucination_rate",
     "latency_sec",
     "llm_calls",
+)
+
+_OPTIONAL_AGG_FIELDS = frozenset(
+    {
+        "action_owner_accuracy",
+        "action_deadline_accuracy",
+        "risk_recall_eligible",
+    }
 )
 
 
@@ -759,8 +842,17 @@ def _aggregate_group(
         items = buckets[k]
         row: dict[str, Any] = {key_name: k, "runs": len(items)}
         for field_name in _AGG_FIELDS:
-            vals = [float(getattr(item, field_name)) for item in items]
-            row[field_name] = round(sum(vals) / len(vals), 4) if vals else 0.0
+            vals = [
+                float(val)
+                for item in items
+                if (val := getattr(item, field_name)) is not None
+            ]
+            if vals:
+                row[field_name] = round(sum(vals) / len(vals), 4)
+            elif field_name in _OPTIONAL_AGG_FIELDS:
+                row[field_name] = None
+            else:
+                row[field_name] = 0.0
         summary.append(row)
     return summary
 
@@ -799,6 +891,7 @@ def compute_ablation_deltas(
         "decision_f1",
         "action_item_recall",
         "risk_recall",
+        "risk_recall_eligible",
         "role_ndcg_at_k",
         "role_personalization_lift",
         "grounding_rate",
@@ -811,6 +904,11 @@ def compute_ablation_deltas(
             continue
         entry: dict[str, Any] = {"variant": row["variant"]}
         for f in delta_fields:
-            entry[f] = round(float(row.get(f, 0.0)) - float(base_row.get(f, 0.0)), 4)
+            row_val = row.get(f)
+            base_val = base_row.get(f)
+            if row_val is None or base_val is None:
+                entry[f] = None
+            else:
+                entry[f] = round(float(row_val) - float(base_val), 4)
         deltas.append(entry)
     return deltas

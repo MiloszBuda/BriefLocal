@@ -38,7 +38,7 @@ flowchart TD
 
     POOL --> P5["5. Hybrid Scoring (global_importance + role_relevance)"]
     P5 --> P6["6. Quota Selection (global threshold + top N per role)"]
-    P6 --> P7["7. Final Minutes Synthesis (fixed sections + U-ID citations)"]
+    P6 --> P7["7. Final Minutes Synthesis (fixed sections + anchored [14:10]/[#8] citations)"]
     P7 --> P8["8. Two-Stage Verification (deterministic + optional LLM)"]
     P8 --> OUT["Split-View UI / 2-Role Comparison / Manual Editing / Export MD, DOCX, JSON"]
 ```
@@ -63,7 +63,7 @@ To prevent model thrashing between VRAM and system RAM, the pipeline runs in **b
 | LLM inference | **Ollama** (local REST API) + `LLMClient` abstraction | Swappable model profiles; protocol allows full deterministic unit testing via mock client without running Ollama |
 | Default model profiles | **Fast 4GB (default):** `qwen3:4b` (2.5 GB)<br>**Polish 7B:** `hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M` (4.5 GB)<br>**Quality 8B:** `qwen3:8b` (~5.2 GB, for benchmarks / larger GPUs)<br>**Embeddings:** `bge-m3` (1.2 GB) | 4B fits entirely in 4 GB VRAM; official Bielik Minitron 7B Q4 provides strong Polish quality at lower overhead than 11B; `bge-m3` handles multilingual PL + EN + Ponglish semantics |
 | Frontend | **React + Vite + TypeScript + Tailwind CSS** (100% local assets, system/local fonts) | Clean split-view with clickable transcript highlighting, zero telemetry, ready for Tauri packaging in v2 |
-| Parsing & export | `python-docx`, `webvtt-py` / custom VTT/SRT parser, Markdown/DOCX/JSON exporters | Full Teams/Zoom transcript support and share-ready export formats |
+| Parsing & export | `python-docx`, custom zero-dependency VTT/SRT/TXT parsers, Markdown/DOCX/JSON exporters | Full Teams/Zoom transcript support and share-ready export formats |
 | CLI | `typer` / `argparse` thin wrapper over the same engine | Fast terminal execution, batch mode, and evaluation runner |
 
 ---
@@ -87,6 +87,7 @@ erDiagram
         string source_format
         string detected_language
         string raw_text
+        string canonical_text
         string adhoc_glossary_json
         string extraction_model
         datetime created_at
@@ -111,6 +112,7 @@ erDiagram
         int chunk_index
         string utterance_codes_json
         string text
+        int token_estimate
         blob embedding
     }
 
@@ -128,6 +130,16 @@ erDiagram
         string quote
         float base_global_importance
         blob embedding
+    }
+
+    ROLE_DEEP_SCANS {
+        string id PK
+        string meeting_id FK
+        string role_profile_id FK
+        string role_hash
+        string model_name
+        int extra_facts_count
+        datetime created_at
     }
 
     ROLE_PROFILES {
@@ -154,12 +166,18 @@ erDiagram
         string id PK
         string meeting_id FK
         string role_profile_id FK
+        string role_name
         string config_json
         string generated_minutes_json
         string edited_minutes_json
         string metrics_json
         datetime created_at
         datetime updated_at
+    }
+
+    APP_SETTINGS {
+        string key PK
+        string value
     }
 ```
 
@@ -192,7 +210,7 @@ Every preset can be edited, duplicated, or reset to defaults, and users can crea
   - applies light filler-word cleanup (e.g., "yyy", "eee", "uhm") without stripping meaningful content, and detects transcript language (`pl` / `en` / `mixed`).
 
 ### Stage 2: Chunking
-- Splits strictly on `Utterance` boundaries targeting **~1500–2200 tokens** (leaving a safe margin for `num_ctx=4096`–`6144` on 4 GB VRAM) with a **2–3 utterance overlap** (~150–250 tokens).
+- Splits strictly on `Utterance` boundaries targeting **~1500–2200 tokens** (leaving a safe margin for `num_ctx=4096`–`6144` on 4 GB VRAM) with a **2-utterance overlap** (`chunk_overlap_utterances=2`).
 - Optional future extension: topic-shift detection via cosine similarity drops between adjacent utterance windows.
 
 ### Stage 3: Structured Extraction (Map)
@@ -205,8 +223,8 @@ Every preset can be edited, duplicated, or reset to defaults, and users can crea
 
 ### Stage 4: Merging & Deduplication (Reduce)
 - Computes batched `bge-m3` embeddings for all Map-extracted facts (and stores chunk/fact embeddings in SQLite cache).
-- Groups semantic duplicates (cosine similarity $\ge 0.84$, especially facts of the same type extracted across overlapping chunk boundaries).
-- Clusters of $\ge 2$ facts are merged (deterministically at very high similarity $\ge 0.93$, or via a compact LLM merge prompt in the $0.84$–$0.93$ band) while taking the **union of unique `utterance_codes`** so full source provenance is preserved.
+- Groups semantic duplicates (cosine similarity $\ge 0.84$, with a tighter risk deduplication threshold of `0.86`, especially facts of the same type extracted across overlapping chunk boundaries).
+- Clusters of $\ge 2$ facts are merged deterministically by default (`use_llm_reduce_merge=False`; optional LLM merge in the $0.84$–$0.93$ band can be enabled via `SUMMARY_USE_LLM_REDUCE_MERGE=true`, while $\ge 0.93$ always auto-merges deterministically) while taking the **union of unique `utterance_codes`** so full source provenance is preserved.
 
 ### Optional Module: Role Deep Scan (Hidden / Niche Role Threads)
 - Opt-in per role, cached per `(meeting_id, role_hash)`.
@@ -262,13 +280,13 @@ Solves the core trade-off of **personalizing without losing globally critical ou
 ### Core v1 Views & Capabilities
 1. **New Meeting (Upload / Paste):**
    - drag & drop `.txt`, `.vtt`, `.srt`, `.docx` or paste raw text,
-   - select from 5 built-in presets or custom roles, output language, model profile (`Fast 4GB` / `Polish 7B` / `Quality 8B`), speed preset (`Fast` / `Accurate`), and toggles for **Role Deep Scan**, **Fact Verification (LLM)**, and **Strict Mode**,
+   - select from 5 built-in presets or custom roles, output language, model profile (`Fast 4GB` / `Polish 7B` / `Quality 8B`), speed preset (`Fast` / `Thorough`, i.e., `fast` / `thorough`), and toggles for **Role Deep Scan**, **Fact Verification (LLM)**, and **Strict Mode**,
    - optional ad-hoc glossary entries scoped to the current meeting.
-2. **Live Progress Bar (SSE):**
-   - real-time stage progression (`Parsing → Chunking → Map [3/7] → Reduce → Scoring → Synthesis → Verification`) with elapsed time and chunk counters.
+2. **Live Progress Bar (SSE) & Job Control:**
+   - real-time stage progression (`Parsing → Chunking → Map [3/7] → Reduce → Scoring → Synthesis → Verification`) with elapsed time, chunk counters, active job cancellation (`POST /api/jobs/{id}/cancel`), and on-demand hardware re-detection (`POST /api/hardware/refresh`).
 3. **Split-View: Minutes + Interactive Transcript:**
-   - left pane: structured minutes with verification badges (`Supported` / `Partial` / `Needs review`) and hoverable scoring breakdown (`global_importance` vs. `role_relevance`),
-   - right pane: searchable full transcript with speakers and timestamps; clicking any bullet smoothly scrolls to and highlights its cited utterances.
+   - left pane: structured minutes with discreet verification warning badges shown **only** for `Partial` (`partial`) and `Needs review` (`unsupported`) bullets (fully `supported` bullets remain visually clean with no green badge clutter), clickable `[14:10]` (or `[#8]` when untimed) citation chips (internal `U001..Un` codes stay hidden unless inspection details are enabled), and expandable scoring breakdown (`global_importance` vs. `role_relevance`),
+   - right pane: searchable full transcript with speakers and timestamps; clicking any bullet or citation chip smoothly scrolls to and highlights its cited utterances.
 4. **Manual Editing Before Export:**
    - edit any bullet text, update action item owner/deadline, add custom bullets to any section, remove bullets, or revert to the model-generated output; edits persist in SQLite as `edited_minutes_json`.
 5. **Instant Role Switching & Side-by-Side 2-Role Comparison:**
@@ -296,12 +314,13 @@ Built as a deterministic, reproducible CLI runner generating analysis-ready repo
    - **AMI Meeting Corpus adapter** (`eval/adapters/ami.py`) for one-command ingestion and evaluation of public AMI corpus transcripts.
 2. **Compared Variants (Ablations) & Baseline:**
    - `baseline_single_prompt` (Stage 1 — full transcript in a single role-prompted call),
+   - `pipeline_fast` (Default Fast Mode — `fast_synthesis=True`, `enable_embeddings=True`, `enable_llm_scoring=False`, `enable_llm_verification=False`),
    - `pipeline_llm_only` (Map-Reduce without `bge-m3` embeddings),
    - `pipeline_hybrid` (full Map-Reduce + `bge-m3` + heuristics + verification),
    - `pipeline_hybrid_deep_scan` (full hybrid + Role Deep Scan),
    - repeatable across model profiles (`qwen3:4b` vs. `qwen3:8b` vs. `hf.co/speakleash/Bielik-Minitron-7B-v3.0-Instruct-GGUF:Q4_K_M`).
 3. **Metrics:**
-   - **Decision Recall & Precision** and **Action-Item Recall** (semantic matching via `bge-m3` plus `owner`/`deadline` attribute matching),
+   - **Decision Recall & Precision**, **Action-Item Recall**, and **Risk Recall** (calibrated `bge-m3` cosine threshold `>= 0.68` vs. `0.35` lexical/keyword fallback; `owner`/`deadline` accuracy excludes `eligible == 0` runs from means via `None`; role-aware `risk_recall_eligible` isolates roles that keep `risk` in `always_include`),
    - **Role Personalization Lift / NDCG@K** (verifying that target-role gold items rank significantly higher than in other roles' minutes while preserving global decision recall),
    - **Grounding Rate / Hallucination Rate** (share of bullets with valid `source_span` anchors and positive faithfulness verification),
    - **Performance:** total wall-clock latency, per-stage timings, and LLM call counts.

@@ -24,10 +24,10 @@
      - `TranscriptPane` (Split-View) adds buttons to export the generated transcript itself to **`.txt`** and **`.vtt`** (preserving exact Whisper timestamps).
 
 2. **Native Windows Desktop Application (Tauri v2 + PyInstaller Sidecar):**
-   - New `src-tauri/` module (Tauri v2, Rust) wrapping the compiled frontend (`frontend/dist`) in a native Windows desktop window.
-   - **Python Sidecar Lifecycle Management:**
-     - In production mode (`.exe` / NSIS installer): Tauri binds a free ephemeral local port `127.0.0.1:<port>`, spawns the bundled PyInstaller sidecar binary (`brieflocal-backend-x86_64-pc-windows-msvc.exe --host 127.0.0.1 --port <port> --data-dir <AppData>\BriefLocal`), polls `/api/health`, exposes the dynamic API URL to the frontend, and cleanly terminates the sidecar process on window/application exit.
-     - In developer mode (`npm run tauri dev` / dev script): Tauri connects to the local Python/`uv` backend without requiring a PyInstaller rebuild on every edit.
+   - New `src-tauri/` module (Tauri v2, Rust) wrapping the compiled frontend (`frontend/dist`) in a native Windows desktop window with a strict loopback-only Content Security Policy (CSP).
+   - **Python Sidecar Lifecycle & Security:**
+     - In production mode (`.exe` / NSIS installer): Tauri binds a free ephemeral local port `127.0.0.1:<port>`, generates a per-launch authentication token (`X-BriefLocal-Token`), spawns the bundled PyInstaller sidecar binary (`brieflocal-backend-x86_64-pc-windows-msvc.exe --host 127.0.0.1 --port <port> --data-dir <AppData>\BriefLocal`), attaches it to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), polls `/api/health`, exposes the dynamic API URL and token to the frontend via Tauri IPC, and guarantees clean sidecar process-tree termination on window/application exit or crash.
+     - In developer mode (`.\scripts\dev_desktop.ps1`): Tauri connects to the local Python/`uv` backend without requiring a PyInstaller rebuild on every edit.
    - **Persistent User Data:**
      - In desktop mode, the SQLite database (`summary.db`) and Whisper model cache live under `%APPDATA%\BriefLocal\` (never inside `Program Files`).
      - In repository/CLI/web mode, the default remains `data/summary.db` (configurable via `--data-dir` / `SUMMARY_DATA_DIR`).
@@ -59,23 +59,24 @@ flowchart LR
   - `ASRProvider` protocol enabling fast deterministic tests without downloading Whisper weights.
   - `FasterWhisperProvider`: supports `small` and `large-v3-turbo`, CUDA/CPU auto-detection, `vad_filter=True`, streaming progress callback `(processed_sec, total_sec)`, direct segment conversion into `ParsedTranscript` via the existing `U001..Un` normalizer with exact timestamps, and explicit VRAM/RAM release upon completion.
   - ASR model status and pre-download endpoints: `GET /api/asr/status`, `POST /api/asr/download` (with download state exposed in `Settings`).
-- **Audio Upload & Transcript Export Endpoints:**
+- **Audio Upload, Job Control, Hardware Refresh & Transcript Export Endpoints:**
   - `POST /api/meetings/from-audio` returning `{job_id}`: streams the uploaded file to a temporary path, launches an SSE job (`transcribing → parsing → chunking → extracting → ... → completed`), deletes the temporary file in `finally:`, and emits `run_id` + `meeting_id` in the `completed` event.
+  - `POST /api/jobs/{id}/cancel` for cancelling active transcription or summarization jobs cleanly, and `POST /api/hardware/refresh` for on-demand local hardware re-detection.
   - `GET /api/meetings/{meeting_id}/transcript/export?format=txt|vtt` for downloading clean transcripts from Split-View.
-- **Sidecar & `--data-dir`:**
-  - `backend/sidecar_entry.py` supporting `--host`, `--port`, and `--data-dir` (resolving `db_path = data_dir / "summary.db"` and `whisper_cache_dir = data_dir / "whisper_cache"`).
+- **Sidecar, Per-Launch Auth & `--data-dir`:**
+  - `backend/sidecar_entry.py` supporting `--host`, `--port`, and `--data-dir` (resolving `db_path = data_dir / "summary.db"` and `whisper_cache_dir = data_dir / "whisper_cache"`), paired with per-launch `X-BriefLocal-Token` header verification when launched by Tauri.
 
 ### Frontend (`frontend/src/`)
-- **`api/client.ts`:** dynamic `API_BASE_URL` resolution (under Tauri, fetches the sidecar URL via `window.__TAURI_INTERNALS__` / `invoke('get_backend_url')`; in web mode, keeps relative `/api`).
-- **`UploadPanel.tsx`:** extends the dropzone to accept `.mp3`, `.wav`, `.m4a`, `.mp4`, `.webm`, `.ogg`, `.flac`; detecting an audio/video file displays the active ASR profile badge (`Whisper Small` / `Whisper Turbo`), enables profile selection in `Options`, and runs a single-click SSE job. Also supports `Fast` (default: deterministic Fast Synthesis + embeddings) and `Accurate` (Fast Synthesis + LLM Scoring + Selective LLM Verification) speed presets, with full LLM synthesis available in `Advanced`.
-- **`ProgressPanel.tsx`:** adds the `Audio Transcription` step (shown only for audio/video uploads) with a playback-time progress bar (`04:12 / 30:00`).
-- **`TranscriptPane.tsx`:** compact transcript export buttons (`.txt` / `.vtt`).
-- **`SettingsPage.tsx`:** compact **Audio Transcription (Whisper)** section alongside Ollama status — default ASR model selector (`small` / `large-v3-turbo`), local cache download state, active compute device (`CUDA` / `CPU`), and one-time model download trigger.
+- **`api/client.ts`:** dynamic `API_BASE_URL` and per-launch `X-BriefLocal-Token` resolution (under Tauri, fetches the sidecar URL and auth token via `window.__TAURI_INTERNALS__` / Tauri IPC; in web mode, keeps relative `/api`).
+- **`UploadPanel.tsx`:** extends the dropzone to accept `.mp3`, `.wav`, `.m4a`, `.mp4`, `.webm`, `.ogg`, `.flac`; detecting an audio/video file displays the active ASR profile badge (`Whisper Small` / `Whisper Turbo`), enables profile selection in `Options`, and runs a single-click SSE job. Also supports `Fast` (`fast`, default: deterministic Fast Synthesis + embeddings) and `Thorough` (`thorough`: Fast Synthesis + LLM Scoring + Selective LLM Verification) speed presets, with full LLM synthesis available in `Advanced`.
+- **`ProgressPanel.tsx`:** adds the `Audio Transcription` step (shown only for audio/video uploads) with a playback-time progress bar (`04:12 / 30:00`) and cancel support (`POST /api/jobs/{id}/cancel`).
+- **`MinutesPane.tsx` & `TranscriptPane.tsx`:** renders clean `[14:10]` (or `[#8]` when untimed) clickable citation chips without green `Supported` badge clutter, plus compact transcript export buttons (`.txt` / `.vtt`).
+- **`SettingsPage.tsx`:** compact **Audio Transcription (Whisper)** section alongside Ollama status and adaptive hardware controls (`GET/PUT /api/hardware`, `POST /api/hardware/refresh`) — default ASR model selector (`small` / `large-v3-turbo`), local cache download state, active compute device (`CUDA` / `CPU`), and one-time model download trigger.
 
 ### Tauri v2 (`src-tauri/` + `scripts/build_desktop.ps1`)
 - `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/src/main.rs`, `src-tauri/src/lib.rs`:
-  - Ephemeral TCP port allocation on `127.0.0.1`, sidecar spawning (`tauri-plugin-shell`), `/api/health` readiness polling, `get_backend_url` Tauri command, and guaranteed sidecar termination on window close / application shutdown.
-- `scripts/build_desktop.ps1`: automated end-to-end desktop build (`frontend/dist` → PyInstaller sidecar → Tauri `.exe` / NSIS installer).
+  - Loopback-only CSP in `tauri.conf.json`, ephemeral TCP port allocation on `127.0.0.1`, per-launch `X-BriefLocal-Token` generation, sidecar spawning (`tauri-plugin-shell`) attached to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), `/api/health` readiness polling, Tauri IPC commands for backend URL/token, and guaranteed sidecar termination on window close, shutdown, or crash.
+- `scripts/dev_desktop.ps1` & `scripts/build_desktop.ps1`: rapid desktop dev launcher (connects Tauri to local `uv` FastAPI) and automated end-to-end desktop build (`frontend/dist` → PyInstaller sidecar → Tauri `.exe` / NSIS installer).
 
 ---
 
