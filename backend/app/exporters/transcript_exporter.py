@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from backend.app.models.schemas import Utterance
 from backend.app.parsers.normalizer import format_timestamp
 
 _GENERIC_SPEAKERS = frozenset({"", "unknown", "mówca", "mowca", "speaker"})
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_VTT_ARROW_RE = re.compile(r"-{2,}>")
+_BLANK_LINES_RE = re.compile(r"\n[ \t]*\n+")
 
 
 def _is_named_speaker(speaker: str | None) -> bool:
@@ -25,6 +29,20 @@ def _format_vtt_timestamp(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}.{ms:03d}"
 
 
+def _sanitize_vtt_cue_text(text: str) -> str:
+    """Sanitize cue payload so it cannot contain ``-->`` or blank lines splitting VTT cues."""
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = _CTRL_CHARS_RE.sub("", cleaned)
+    cleaned = _VTT_ARROW_RE.sub("→", cleaned)
+    cleaned = _BLANK_LINES_RE.sub("\n", cleaned)
+    return cleaned.strip()
+
+
+def _sanitize_single_line(text: str) -> str:
+    cleaned = _CTRL_CHARS_RE.sub("", text)
+    return " ".join(cleaned.splitlines()).strip()
+
+
 def export_transcript_txt(utterances: Sequence[Utterance]) -> str:
     """Export utterances as clean timestamped ``[HH:MM:SS] Speaker: text`` lines.
 
@@ -33,14 +51,14 @@ def export_transcript_txt(utterances: Sequence[Utterance]) -> str:
     """
     lines: list[str] = []
     for utt in utterances:
-        text = utt.text.strip()
+        text = _sanitize_single_line(utt.text)
         if not text:
             continue
         parts: list[str] = []
         if utt.start_sec is not None:
             parts.append(f"[{format_timestamp(utt.start_sec)}]")
         if _is_named_speaker(utt.speaker):
-            parts.append(f"{utt.speaker.strip()}: {text}")
+            parts.append(f"{_sanitize_single_line(utt.speaker)}: {text}")
         else:
             parts.append(text)
         lines.append(" ".join(parts))
@@ -52,7 +70,7 @@ def export_transcript_txt(utterances: Sequence[Utterance]) -> str:
 
 def export_transcript_vtt(utterances: Sequence[Utterance]) -> str:
     """Export utterances as a valid ``WEBVTT`` file with ``HH:MM:SS.mmm`` cues."""
-    valid_utterances = [u for u in utterances if u.text.strip()]
+    valid_utterances = [u for u in utterances if _sanitize_vtt_cue_text(u.text)]
     if not valid_utterances:
         return "WEBVTT\n"
 
@@ -77,8 +95,12 @@ def export_transcript_vtt(utterances: Sequence[Utterance]) -> str:
             end_sec = next_start if next_start is not None else start_sec + 3.0
 
         prev_end = end_sec
-        text = utt.text.strip()
-        cue_text = f"{utt.speaker.strip()}: {text}" if _is_named_speaker(utt.speaker) else text
+        text = _sanitize_vtt_cue_text(utt.text)
+        if _is_named_speaker(utt.speaker):
+            speaker = _sanitize_vtt_cue_text(_sanitize_single_line(utt.speaker))
+            cue_text = f"{speaker}: {text}"
+        else:
+            cue_text = text
         cue = (
             f"{_format_vtt_timestamp(start_sec)} --> {_format_vtt_timestamp(end_sec)}\n"
             f"{cue_text}"

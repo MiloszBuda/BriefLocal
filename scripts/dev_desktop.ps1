@@ -69,6 +69,7 @@ try {
 $backendProc = $null
 $viteProc = $null
 $createdPlaceholder = $false
+$tempTauriConfig = $null
 
 try {
     # Ensure tauri-build externalBin path check passes in dev mode without requiring a full PyInstaller build
@@ -145,11 +146,29 @@ try {
             exit 1
         }
 
+        if (-not (Test-Path (Join-Path $FrontendDir "node_modules"))) {
+            Write-Host "      Installing frontend dependencies (npm install)..." -ForegroundColor Yellow
+            Push-Location $FrontendDir
+            try {
+                & npm install
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Error "npm install failed with exit code $LASTEXITCODE."
+                    exit $LASTEXITCODE
+                }
+            } finally {
+                Pop-Location
+            }
+        }
+
         Write-Host "[4/4] Starting Vite dev server (127.0.0.1:$FrontendPort) + Tauri v2 window..." -ForegroundColor Yellow
-        $viteProc = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "npm run dev -- --host 127.0.0.1 --port $FrontendPort" -WorkingDirectory $FrontendDir -PassThru -NoNewWindow
+        $viteProc = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "npm run dev -- --host 127.0.0.1 --port $FrontendPort --strictPort" -WorkingDirectory $FrontendDir -PassThru -NoNewWindow
 
         # Wait briefly for Vite dev server
         for ($i = 0; $i -lt 30; $i++) {
+            if ($viteProc.HasExited) {
+                Write-Error "Vite dev server exited prematurely with code $($viteProc.ExitCode)."
+                exit 1
+            }
             try {
                 $null = Invoke-WebRequest -Uri "http://127.0.0.1:$FrontendPort" -Method Get -TimeoutSec 1 -UseBasicParsing
                 break
@@ -158,9 +177,17 @@ try {
             }
         }
 
+        $tauriDevArgs = @("tauri", "dev", "--no-watch")
+        if ($FrontendPort -ne 5173) {
+            # Pass devUrl override via a temp JSON config file (avoids PowerShell 5.1 inline JSON quote stripping)
+            $tempTauriConfig = Join-Path ([System.IO.Path]::GetTempPath()) ("brieflocal-tauri-dev-" + [guid]::NewGuid().ToString("N") + ".json")
+            @{ build = @{ devUrl = "http://127.0.0.1:$FrontendPort" } } | ConvertTo-Json -Compress | Set-Content -Path $tempTauriConfig -Encoding UTF8
+            $tauriDevArgs += @("--config", $tempTauriConfig)
+        }
+
         Push-Location $TauriDir
         try {
-            & cargo tauri dev --no-watch
+            & cargo @tauriDevArgs
             $tauriExit = $LASTEXITCODE
         } finally {
             Pop-Location
@@ -217,5 +244,8 @@ try {
     }
     if ($createdPlaceholder -and (Test-Path $SidecarPlaceholder)) {
         Remove-Item $SidecarPlaceholder -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $tempTauriConfig -and (Test-Path $tempTauriConfig)) {
+        Remove-Item $tempTauriConfig -Force -ErrorAction SilentlyContinue
     }
 }

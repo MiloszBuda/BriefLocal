@@ -9,6 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
+SCHEMA_VERSION = 2
+
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
 
@@ -170,26 +172,44 @@ class Database:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
-        if str(self.db_path) != ":memory:":
-            conn.execute("PRAGMA journal_mode = WAL;")
         return conn
 
     @contextmanager
-    def session(self) -> Iterator[sqlite3.Connection]:
+    def session(self, *, immediate: bool = False) -> Iterator[sqlite3.Connection]:
         conn = self.connect()
         try:
+            if immediate:
+                conn.isolation_level = None
+                conn.execute("BEGIN IMMEDIATE")
             yield conn
-            conn.commit()
+            if immediate:
+                conn.execute("COMMIT")
+            else:
+                conn.commit()
         except Exception:
-            conn.rollback()
+            if immediate:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            else:
+                conn.rollback()
             raise
         finally:
             conn.close()
 
-    def init_db(self, seed_presets: bool = True) -> None:
-        """Create schema tables and optionally seed the 5 built-in preset role profiles."""
+    def get_schema_version(self) -> int:
+        """Return the current SQLite ``PRAGMA user_version``."""
         with self.session() as conn:
+            row = conn.execute("PRAGMA user_version;").fetchone()
+        return int(row[0]) if row is not None else 0
+
+    def init_db(self, seed_presets: bool = True) -> None:
+        """Create schema tables, configure WAL once, track ``user_version``, and seed presets."""
+        with self.session() as conn:
+            if str(self.db_path) != ":memory:":
+                conn.execute("PRAGMA journal_mode = WAL;")
+                conn.execute("PRAGMA synchronous = NORMAL;")
             conn.executescript(SCHEMA_SQL)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
         if seed_presets:
             from .seed import seed_preset_roles
 

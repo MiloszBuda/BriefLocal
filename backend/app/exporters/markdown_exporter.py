@@ -7,6 +7,18 @@ import re
 from backend.app.models.schemas import BulletItem, MinutesDocument
 
 _DIGITS_RE = re.compile(r"\d+")
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _sanitize_inline_md(text: str) -> str:
+    """Remove control chars and collapse embedded newlines for single-line Markdown items."""
+    cleaned = _CTRL_CHARS_RE.sub("", text)
+    return " ".join(cleaned.replace("\r\n", "\n").replace("\r", "\n").split("\n")).strip()
+
+
+def _sanitize_block_md(text: str) -> str:
+    """Remove control chars while preserving intentional paragraph newlines."""
+    return _CTRL_CHARS_RE.sub("", text).strip()
 
 
 def format_timestamp(seconds: float | None) -> str:
@@ -71,16 +83,18 @@ def _verification_badge(item: BulletItem, *, is_en: bool) -> str:
         return ""
 
     if item.verification_note:
-        return f"{badge} *({item.verification_note.strip()})*"
+        clean_note = _sanitize_inline_md(item.verification_note)
+        if clean_note:
+            return f"{badge} *({clean_note})*"
     return badge
 
 
 def _escape_md_cell(text: str) -> str:
-    return text.replace("\r\n", " ").replace("\n", " ").replace("|", "\\|").strip()
+    return _sanitize_inline_md(text).replace("|", "\\|").strip()
 
 
 def _format_bullet_line(item: BulletItem, *, include_citations: bool, is_en: bool) -> str:
-    parts: list[str] = [item.text.strip()]
+    parts: list[str] = [_sanitize_inline_md(item.text)]
     if item.is_deep_scan:
         parts.append("`[Deep Scan]`")
     badge = _verification_badge(item, is_en=is_en)
@@ -96,26 +110,28 @@ def _format_bullet_line(item: BulletItem, *, include_citations: bool, is_en: boo
 def export_markdown(doc: MinutesDocument, include_citations: bool = True) -> str:
     """Render a ``MinutesDocument`` into clean, readable Markdown."""
     is_en = doc.output_language == "en"
+    safe_title = _sanitize_inline_md(doc.meeting_title)
+    safe_role = _sanitize_inline_md(doc.role_name)
     lines: list[str] = []
 
-    lines.append(f"# {doc.meeting_title}")
+    lines.append(f"# {safe_title}")
     lines.append("")
     if is_en:
-        lines.append(f"**Role:** {doc.role_name}  ")
+        lines.append(f"**Role:** {safe_role}  ")
         lines.append(f"**Language:** {doc.output_language.upper()}")
     else:
-        lines.append(f"**Rola:** {doc.role_name}  ")
+        lines.append(f"**Rola:** {safe_role}  ")
         lines.append(f"**Język:** {doc.output_language.upper()}")
     lines.append("")
 
     # 1. Executive Summary
     lines.append("## Executive Summary" if is_en else "## Podsumowanie wykonawcze")
     lines.append("")
-    lines.append(doc.executive_summary.strip() if doc.executive_summary else "—")
+    lines.append(_sanitize_block_md(doc.executive_summary) if doc.executive_summary else "—")
     lines.append("")
 
     # 2. For You
-    lines.append(f"## For You ({doc.role_name})" if is_en else f"## Dla Ciebie ({doc.role_name})")
+    lines.append(f"## For You ({safe_role})" if is_en else f"## Dla Ciebie ({safe_role})")
     lines.append("")
     if doc.for_you:
         for item in doc.for_you:

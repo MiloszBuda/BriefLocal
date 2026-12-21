@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 
 from docx import Document
 from docx.oxml import OxmlElement, parse_xml
@@ -21,6 +22,12 @@ _MUTED_RGB = RGBColor(0x64, 0x74, 0x8B)
 _AMBER_RGB = RGBColor(0xB4, 0x53, 0x09)
 _RED_RGB = RGBColor(0xB9, 0x1C, 0x1C)
 _TEXT_RGB = RGBColor(0x0F, 0x17, 0x2A)
+_XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def _sanitize_xml(text: str) -> str:
+    """Strip XML 1.0 illegal control characters that make lxml/python-docx fail."""
+    return _XML_ILLEGAL_RE.sub("", text)
 
 
 def _set_cell_shading(cell: object, hex_color: str) -> None:
@@ -61,7 +68,7 @@ def _set_table_borders(table: object, color: str = _BORDER_HEX) -> None:
 
 
 def _add_section_heading(document: Document, title: str) -> None:
-    heading = document.add_heading(title, level=1)
+    heading = document.add_heading(_sanitize_xml(title), level=1)
     heading.paragraph_format.space_before = Pt(14)
     heading.paragraph_format.space_after = Pt(6)
     for run in heading.runs:
@@ -84,10 +91,12 @@ def _append_bullet_metadata(paragraph: object, item: BulletItem, *, is_en: bool)
         badge.font.size = Pt(9)
         badge.font.color.rgb = _AMBER_RGB
         if item.verification_note:
-            note = paragraph.add_run(f" ({item.verification_note.strip()})")  # type: ignore[attr-defined]
-            note.italic = True
-            note.font.size = Pt(9)
-            note.font.color.rgb = _AMBER_RGB
+            clean_note = _sanitize_xml(item.verification_note).strip()
+            if clean_note:
+                note = paragraph.add_run(f" ({clean_note})")  # type: ignore[attr-defined]
+                note.italic = True
+                note.font.size = Pt(9)
+                note.font.color.rgb = _AMBER_RGB
     elif item.verification_status == "unsupported":
         label = "Unsupported" if is_en else "Wymaga sprawdzenia"
         badge = paragraph.add_run(f" [{label}]")  # type: ignore[attr-defined]
@@ -95,12 +104,14 @@ def _append_bullet_metadata(paragraph: object, item: BulletItem, *, is_en: bool)
         badge.font.size = Pt(9)
         badge.font.color.rgb = _RED_RGB
         if item.verification_note:
-            note = paragraph.add_run(f" ({item.verification_note.strip()})")  # type: ignore[attr-defined]
-            note.italic = True
-            note.font.size = Pt(9)
-            note.font.color.rgb = _RED_RGB
+            clean_note = _sanitize_xml(item.verification_note).strip()
+            if clean_note:
+                note = paragraph.add_run(f" ({clean_note})")  # type: ignore[attr-defined]
+                note.italic = True
+                note.font.size = Pt(9)
+                note.font.color.rgb = _RED_RGB
 
-    cites = format_citations(item)
+    cites = _sanitize_xml(format_citations(item))
     if cites:
         cite_run = paragraph.add_run(f"  {cites}")  # type: ignore[attr-defined]
         cite_run.font.size = Pt(8.5)
@@ -117,7 +128,7 @@ def _add_bullet_section(
 ) -> None:
     _add_section_heading(document, title)
     if not items:
-        p = document.add_paragraph(empty_label)
+        p = document.add_paragraph(_sanitize_xml(empty_label))
         if p.runs:
             p.runs[0].italic = True
             p.runs[0].font.color.rgb = _MUTED_RGB
@@ -126,7 +137,7 @@ def _add_bullet_section(
     for item in items:
         p = document.add_paragraph(style="List Bullet")
         p.paragraph_format.space_after = Pt(4)
-        text_run = p.add_run(item.text.strip())
+        text_run = p.add_run(_sanitize_xml(item.text).strip())
         text_run.font.size = Pt(10.5)
         text_run.font.color.rgb = _TEXT_RGB
         _append_bullet_metadata(p, item, is_en=is_en)
@@ -150,7 +161,7 @@ def export_docx(doc: MinutesDocument) -> bytes:
     normal_style.font.color.rgb = _TEXT_RGB
 
     # Document Title
-    title_p = document.add_heading(doc.meeting_title, level=0)
+    title_p = document.add_heading(_sanitize_xml(doc.meeting_title), level=0)
     title_p.paragraph_format.space_after = Pt(6)
     for run in title_p.runs:
         run.font.name = "Calibri"
@@ -178,7 +189,7 @@ def export_docx(doc: MinutesDocument) -> bytes:
     r1 = meta_p.add_run(role_label)
     r1.bold = True
     r1.font.size = Pt(9.5)
-    r2 = meta_p.add_run(doc.role_name)
+    r2 = meta_p.add_run(_sanitize_xml(doc.role_name))
     r2.font.size = Pt(9.5)
 
     r3 = meta_p.add_run(lang_label)
@@ -196,7 +207,7 @@ def export_docx(doc: MinutesDocument) -> bytes:
         document,
         "Executive Summary" if is_en else "Podsumowanie wykonawcze",
     )
-    summary_p = document.add_paragraph(doc.executive_summary.strip() or "—")
+    summary_p = document.add_paragraph(_sanitize_xml(doc.executive_summary).strip() or "—")
     summary_p.paragraph_format.space_after = Pt(6)
 
     # 2. For You
@@ -255,10 +266,10 @@ def export_docx(doc: MinutesDocument) -> bytes:
             row_cells = table.add_row().cells
             row_bg = _SUBTLE_BG_HEX if row_idx % 2 == 1 else "FFFFFF"
             values = (
-                action.owner or "—",
-                (action.task or action.text or "—").strip(),
-                action.deadline or "—",
-                format_citations(action) or "—",
+                _sanitize_xml(action.owner or "—").strip() or "—",
+                _sanitize_xml(action.task or action.text or "—").strip() or "—",
+                _sanitize_xml(action.deadline or "—").strip() or "—",
+                _sanitize_xml(format_citations(action) or "—").strip() or "—",
             )
             for col_idx, val in enumerate(values):
                 cell = row_cells[col_idx]

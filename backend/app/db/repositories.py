@@ -387,10 +387,22 @@ class MeetingRepository:
         chunks: Sequence[Chunk],
         embeddings: Sequence[np.ndarray | Sequence[float] | None] | None = None,
     ) -> None:
-        """Replace cached chunks (and optional embeddings) for a meeting."""
+        """Atomically replace cached chunks (and optional embeddings) for a meeting."""
         if embeddings is not None and len(embeddings) != len(chunks):
             raise ValueError("embeddings length must match chunks length")
-        with self.db.session() as conn:
+        rows = [
+            (
+                _new_id("chk"),
+                meeting_id,
+                chunk.chunk_index,
+                json.dumps(chunk.utterance_codes, ensure_ascii=False),
+                chunk.text,
+                chunk.token_estimate,
+                encode_embedding(embeddings[idx]) if embeddings is not None else None,
+            )
+            for idx, chunk in enumerate(chunks)
+        ]
+        with self.db.session(immediate=True) as conn:
             conn.execute("DELETE FROM chunks WHERE meeting_id = ?", (meeting_id,))
             conn.executemany(
                 """
@@ -399,18 +411,7 @@ class MeetingRepository:
                     token_estimate, embedding
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                [
-                    (
-                        _new_id("chk"),
-                        meeting_id,
-                        chunk.chunk_index,
-                        json.dumps(chunk.utterance_codes, ensure_ascii=False),
-                        chunk.text,
-                        chunk.token_estimate,
-                        encode_embedding(embeddings[idx]) if embeddings is not None else None,
-                    )
-                    for idx, chunk in enumerate(chunks)
-                ],
+                rows,
             )
 
     def get_chunks(self, meeting_id: str) -> list[tuple[Chunk, np.ndarray | None]]:
@@ -442,10 +443,28 @@ class MeetingRepository:
         embeddings: Sequence[np.ndarray | Sequence[float] | None] | None = None,
         extraction_model: str | None = None,
     ) -> None:
-        """Replace cached facts for a meeting and scope (``base`` or ``role_deep_scan``)."""
+        """Atomically replace cached facts for a meeting and scope."""
         if embeddings is not None and len(embeddings) != len(facts):
             raise ValueError("embeddings length must match facts length")
-        with self.db.session() as conn:
+        rows = [
+            (
+                fact.id or _new_id("fact"),
+                meeting_id,
+                scope,
+                role_hash if scope == "role_deep_scan" else None,
+                fact.fact_type,
+                fact.content,
+                fact.owner,
+                fact.deadline,
+                json.dumps(fact.topic_tags, ensure_ascii=False),
+                json.dumps(fact.utterance_codes, ensure_ascii=False),
+                fact.quote,
+                float(fact.base_global_importance),
+                encode_embedding(embeddings[idx]) if embeddings is not None else None,
+            )
+            for idx, fact in enumerate(facts)
+        ]
+        with self.db.session(immediate=True) as conn:
             if scope == "base":
                 conn.execute(
                     "DELETE FROM extracted_facts WHERE meeting_id = ? AND scope = 'base'",
@@ -467,24 +486,7 @@ class MeetingRepository:
                     topic_tags_json, utterance_codes_json, quote, base_global_importance, embedding
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                [
-                    (
-                        fact.id or _new_id("fact"),
-                        meeting_id,
-                        scope,
-                        role_hash if scope == "role_deep_scan" else None,
-                        fact.fact_type,
-                        fact.content,
-                        fact.owner,
-                        fact.deadline,
-                        json.dumps(fact.topic_tags, ensure_ascii=False),
-                        json.dumps(fact.utterance_codes, ensure_ascii=False),
-                        fact.quote,
-                        float(fact.base_global_importance),
-                        encode_embedding(embeddings[idx]) if embeddings is not None else None,
-                    )
-                    for idx, fact in enumerate(facts)
-                ],
+                rows,
             )
             if scope == "base" and extraction_model is not None:
                 conn.execute(

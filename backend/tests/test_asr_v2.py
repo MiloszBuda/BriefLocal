@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from backend.app.asr import (
+    ASRError,
     ASRSegment,
     ASRTranscriptionResult,
     FasterWhisperProvider,
@@ -112,6 +113,22 @@ def test_sidecar_args_and_loopback_enforcement(
     with pytest.raises(ValueError, match="loopback"):
         build_sidecar_settings(bad_args)
 
+    for bad_port in ("0", "65536", "-1"):
+        bad_port_args = parse_sidecar_args(["--host", "127.0.0.1", "--port", bad_port])
+        with pytest.raises(ValueError, match="Port"):
+            build_sidecar_settings(bad_port_args)
+
+    bad_pid_args = parse_sidecar_args(
+        ["--host", "127.0.0.1", "--port", "8000", "--parent-pid", "0"]
+    )
+    with pytest.raises(ValueError, match="Parent PID"):
+        build_sidecar_settings(bad_pid_args)
+
+    ok_pid_args = parse_sidecar_args(
+        ["--host", "127.0.0.1", "--port", "8000", "--parent-pid", str(os.getpid())]
+    )
+    assert ok_pid_args.parent_pid == os.getpid()
+
 
 # ---------------------------------------------------------------------------
 # Normalizer Bridge & Transcript Exporters (.txt / .vtt)
@@ -202,6 +219,26 @@ def test_transcript_exporters_txt_and_vtt() -> None:
     )
     assert "01:01:01.000 --> 01:01:04.000\nZamykamy temat." in vtt
 
+    # VTT cue sanitization: embedded '-->' and double newlines must not corrupt WebVTT cues
+    tricky = [
+        Utterance(
+            utterance_code="U001",
+            seq_index=0,
+            speaker="Anna",
+            start_sec=0.0,
+            end_sec=4.0,
+            start_char=0,
+            end_char=50,
+            text="Flow A --> B ---> C\n\nSecond paragraph\x00 here",
+        )
+    ]
+    safe_vtt = export_transcript_vtt(tricky)
+    cue_body = safe_vtt.split("00:00:00.000 --> 00:00:04.000\n", 1)[1]
+    assert "-->" not in cue_body
+    assert "\n\n" not in cue_body.strip()
+    assert "\x00" not in cue_body
+    assert "Second paragraph here" in cue_body
+
 
 # ---------------------------------------------------------------------------
 # FasterWhisperProvider Offline Status & CUDA->CPU Fallback
@@ -224,6 +261,13 @@ def test_faster_whisper_provider_offline_status_and_cuda_fallback(
     assert len(status_resp.profiles) == 2
     assert all(not p.downloaded for p in status_resp.profiles)
     assert provider.is_model_downloaded("small") is False
+
+    # Create a complete local model directory so offline transcribe() passes cache check
+    model_dir = cache_dir / "models--Systran--faster-whisper-small" / "snapshots" / "abc"
+    model_dir.mkdir(parents=True)
+    (model_dir / "model.bin").write_bytes(b"weights")
+    (model_dir / "config.json").write_text("{}", encoding="utf-8")
+    (model_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
 
     # Simulate CUDA init failure -> automatic fallback to CPU int8 + progress callback
     calls: list[dict[str, Any]] = []
@@ -253,10 +297,13 @@ def test_faster_whisper_provider_offline_status_and_cuda_fallback(
 
     fake_fw = types.ModuleType("faster_whisper")
     fake_fw.WhisperModel = _FakeWhisperModel  # type: ignore[attr-defined]
+    fake_fw_utils = types.ModuleType("faster_whisper.utils")
+    fake_fw_utils.download_model = lambda name, **kwargs: str(model_dir)  # type: ignore[attr-defined]
     fake_ct2 = types.ModuleType("ctranslate2")
     fake_ct2.get_cuda_device_count = lambda: 1  # type: ignore[attr-defined]
 
     monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+    monkeypatch.setitem(sys.modules, "faster_whisper.utils", fake_fw_utils)
     monkeypatch.setitem(sys.modules, "ctranslate2", fake_ct2)
 
     dummy_audio = tmp_path / "sample.mp3"
@@ -270,13 +317,65 @@ def test_faster_whisper_provider_offline_status_and_cuda_fallback(
     assert len(calls) == 2
     assert calls[0]["device"] == "cuda"
     assert calls[0]["compute_type"] == "int8_float16"
+    assert calls[0]["local_files_only"] is True
     assert calls[1]["device"] == "cpu"
     assert calls[1]["compute_type"] == "int8"
+    assert calls[1]["local_files_only"] is True
     assert calls[1]["download_root"] == str(cache_dir)
     assert len(result.segments) == 2
     assert progress_updates == [(6.0, 12.0), (12.0, 12.0)]
-    # Provider remembers CUDA failure and reports cpu afterwards
+    # Provider remembers CUDA init failure and reports cpu afterwards
     assert provider.get_status().active_device == "cpu"
+
+
+def test_faster_whisper_non_cuda_error_does_not_latch_cpu_and_uncached_fails_fast(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache_dir = tmp_path / "whisper_cache"
+    settings = Settings(whisper_cache_dir=cache_dir)
+    provider = FasterWhisperProvider(settings)
+
+    dummy_audio = tmp_path / "corrupt.mp3"
+    dummy_audio.write_bytes(b"not-valid-audio")
+
+    # 1. Incomplete cache (missing tokenizer/config) -> fails fast offline
+    incomplete_dir = cache_dir / "incomplete"
+    incomplete_dir.mkdir(parents=True)
+    (incomplete_dir / "model.bin").write_bytes(b"weights")
+
+    fake_fw_utils = types.ModuleType("faster_whisper.utils")
+    fake_fw_utils.download_model = lambda name, **kwargs: str(incomplete_dir)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "faster_whisper.utils", fake_fw_utils)
+
+    assert provider.is_model_downloaded("small") is False
+    with pytest.raises(ASRError, match="not cached"):
+        provider.transcribe(dummy_audio, profile="small")
+
+    # 2. Complete cache + non-CUDA corrupt-audio error must NOT latch _force_cpu = True
+    (incomplete_dir / "config.json").write_text("{}", encoding="utf-8")
+    (incomplete_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    assert provider.is_model_downloaded("small") is True
+
+    class _CorruptAudioModel:
+        def __init__(self, model_name: str, **kwargs: Any) -> None:
+            self.device = kwargs.get("device")
+
+        def transcribe(self, path: str, **kwargs: Any) -> object:
+            raise ValueError("Invalid data found when processing input")
+
+    fake_fw = types.ModuleType("faster_whisper")
+    fake_fw.WhisperModel = _CorruptAudioModel  # type: ignore[attr-defined]
+    fake_ct2 = types.ModuleType("ctranslate2")
+    fake_ct2.get_cuda_device_count = lambda: 1  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+    monkeypatch.setitem(sys.modules, "ctranslate2", fake_ct2)
+
+    with pytest.raises(ASRError, match="Invalid data"):
+        provider.transcribe(dummy_audio, profile="small")
+
+    assert provider._force_cpu is False
+    assert provider.get_status().active_device == "cuda"
 
 
 # ---------------------------------------------------------------------------

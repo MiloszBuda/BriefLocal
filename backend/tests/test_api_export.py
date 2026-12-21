@@ -2,20 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import zipfile
 from pathlib import Path
 
+import pytest
 from docx import Document
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
+from backend.app.api import routes as api_routes
+from backend.app.api.jobs import JobManager
 from backend.app.config import Settings
 from backend.app.exporters import export_docx, export_json, export_markdown
+from backend.app.llm.client import LLMError
 from backend.app.llm.mock_client import MockLLMClient
-from backend.app.main import create_app
-from backend.app.models.schemas import ActionItem, BulletItem, MinutesDocument, SourceSpan
+from backend.app.main import cleanup_orphaned_audio_tempfiles, create_app
+from backend.app.models.schemas import (
+    ActionItem,
+    BulletItem,
+    MinutesDocument,
+    PipelineConfig,
+    SourceSpan,
+)
 from backend.cli import app as cli_app
 
 SAMPLE_TRANSCRIPT_PL = (
@@ -530,7 +541,7 @@ def test_cors_loopback_and_spa_fallback(tmp_path: Path) -> None:
                 "https://tauri.localhost",
                 "tauri://localhost",
                 "http://127.0.0.1:5173",
-                "http://sub.localhost",
+                "http://localhost:5173",
                 "http://[::1]:5173",
             ):
                 opt = client.options(
@@ -538,20 +549,23 @@ def test_cors_loopback_and_spa_fallback(tmp_path: Path) -> None:
                     headers={
                         "Origin": origin,
                         "Access-Control-Request-Method": "GET",
-                        "Access-Control-Request-Headers": "content-type",
+                        "Access-Control-Request-Headers": "content-type, x-brieflocal-token",
                     },
                 )
                 assert opt.status_code == 200, f"{endpoint} {origin}: {opt.text}"
                 assert opt.headers.get("access-control-allow-origin") == origin
+                assert opt.headers.get("access-control-allow-credentials") != "true"
 
-            opt_bad = client.options(
-                endpoint,
-                headers={
-                    "Origin": "https://evil.example.com",
-                    "Access-Control-Request-Method": "GET",
-                },
-            )
-            assert opt_bad.status_code == 400
+            for bad_origin in ("https://evil.example.com", "http://sub.localhost"):
+                opt_bad = client.options(
+                    endpoint,
+                    headers={
+                        "Origin": bad_origin,
+                        "Access-Control-Request-Method": "GET",
+                    },
+                )
+                assert opt_bad.status_code == 400
+                assert "access-control-allow-origin" not in opt_bad.headers
 
         # Non-loopback origin rejected
         cors_bad = client.get("/api/health", headers={"Origin": "https://evil.example.com"})
@@ -659,3 +673,265 @@ def test_cli_roles_health_and_summarize(tmp_path: Path) -> None:
     parsed_json = json.loads(out_json.read_text(encoding="utf-8"))
     assert parsed_json["meeting_title"] == "sample"
     assert "metrics" in parsed_json
+
+
+# ---------------------------------------------------------------------------
+# 4. Security, Upload Limits, Cancellation/Eviction & Sanitization Tests
+# ---------------------------------------------------------------------------
+
+
+def test_host_header_and_auth_token_middleware_and_shutdown(tmp_path: Path) -> None:
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html>SPA_AUTH_OK</html>", encoding="utf-8")
+
+    shutdown_called: list[bool] = []
+    app = create_app(
+        settings=Settings(db_path=tmp_path / "sec.db"),
+        llm_client=MockLLMClient(),
+        frontend_dist=dist_dir,
+        auth_token="secret-launch-token-1234567890",
+        shutdown_callback=lambda: shutdown_called.append(True),
+    )
+    assert app.version == "2.0.0"
+
+    with TestClient(app) as client:
+        # DNS rebinding Host header rejected with 403
+        bad_host = client.get("/api/health", headers={"Host": "evil.example.com"})
+        assert bad_host.status_code == 403
+        bad_host_2 = client.get("/api/health", headers={"Host": "127.0.0.1.evil.com:8000"})
+        assert bad_host_2.status_code == 403
+
+        # Valid loopback Hosts pass
+        for valid_host in ("127.0.0.1:8000", "localhost:8000", "[::1]:8000"):
+            ok_host = client.get("/api/health", headers={"Host": valid_host})
+            assert ok_host.status_code == 200
+
+        # /api/health and SPA assets are exempt from auth token
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/").status_code == 200
+        assert "SPA_AUTH_OK" in client.get("/").text
+
+        # Protected API routes require token (header or ?token=)
+        assert client.get("/api/roles").status_code == 401
+        assert client.get("/api/roles", headers={"X-BriefLocal-Token": "wrong"}).status_code == 401
+        assert (
+            client.get(
+                "/api/roles",
+                headers={"X-BriefLocal-Token": "secret-launch-token-1234567890"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get("/api/roles?token=secret-launch-token-1234567890").status_code == 200
+        )
+
+        # CORS preflight OPTIONS works without auth token
+        preflight = client.options(
+            "/api/roles",
+            headers={
+                "Origin": "http://tauri.localhost",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "x-brieflocal-token",
+            },
+        )
+        assert preflight.status_code == 200
+
+        # /api/internal/shutdown requires token and triggers shutdown_callback
+        assert client.post("/api/internal/shutdown").status_code == 401
+        sd = client.post(
+            "/api/internal/shutdown",
+            headers={"X-BriefLocal-Token": "secret-launch-token-1234567890"},
+        )
+        assert sd.status_code == 200
+        assert sd.json() == {"status": "shutting_down"}
+        assert shutdown_called == [True]
+
+    # Without BRIEFLOCAL_AUTH_TOKEN, /api/internal/shutdown is disabled (404)
+    with _make_test_app(tmp_path / "no_tok") as unauth_client:
+        assert unauth_client.post("/api/internal/shutdown").status_code == 404
+
+
+def test_upload_limits_zero_byte_and_audio_tempfile_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(api_routes, "MAX_TRANSCRIPT_UPLOAD_BYTES", 1024)
+    monkeypatch.setattr(api_routes, "MAX_AUDIO_UPLOAD_BYTES", 2048)
+
+    with _make_test_app(tmp_path) as client:
+        # 0-byte transcript file rejected with 400
+        zero_txt = client.post(
+            "/api/meetings/upload",
+            files={"file": ("empty.txt", b"", "text/plain")},
+        )
+        assert zero_txt.status_code == 400
+
+        # Oversized transcript file rejected with 413
+        big_txt = client.post(
+            "/api/meetings/upload",
+            files={"file": ("big.txt", b"a" * 2048, "text/plain")},
+        )
+        assert big_txt.status_code == 413
+
+        # Oversized pasted text rejected with 413
+        big_paste = client.post(
+            "/api/meetings/upload",
+            data={"text": "x" * 2048},
+        )
+        assert big_paste.status_code == 413
+
+        # Oversized audio upload rejected with 413 AND temp file cleaned up
+        created_tmp_paths: list[Path] = []
+        orig_named_tmp = api_routes.tempfile.NamedTemporaryFile
+
+        def _tracking_tmp(*args: object, **kwargs: object) -> object:
+            f = orig_named_tmp(*args, **kwargs)
+            created_tmp_paths.append(Path(f.name))
+            return f
+
+        monkeypatch.setattr(api_routes.tempfile, "NamedTemporaryFile", _tracking_tmp)
+        big_audio = client.post(
+            "/api/meetings/from-audio",
+            files={"file": ("huge.mp3", b"0" * 4096, "audio/mpeg")},
+            data={
+                "asr_profile": "small",
+                "config_json": json.dumps({"role_profile_id": "preset-pm"}),
+            },
+        )
+        assert big_audio.status_code == 413
+        assert len(created_tmp_paths) == 1
+        assert not created_tmp_paths[0].exists()
+
+    # Orphaned brieflocal_audio_* sweep helper removes leftover files
+    orphan_dir = tmp_path / "orphans"
+    orphan_dir.mkdir()
+    orphan_file = orphan_dir / "brieflocal_audio_stale123.wav"
+    unrelated_file = orphan_dir / "keep_me.wav"
+    orphan_file.write_bytes(b"stale")
+    unrelated_file.write_bytes(b"keep")
+    removed = cleanup_orphaned_audio_tempfiles(orphan_dir)
+    assert removed == 1
+    assert not orphan_file.exists()
+    assert unrelated_file.exists()
+
+
+def test_job_cancel_endpoint_and_lru_eviction(tmp_path: Path) -> None:
+    with _make_test_app(tmp_path) as client:
+        # Unknown job returns 404
+        assert client.post("/api/jobs/job-does-not-exist/cancel").status_code == 404
+
+        # Upload meeting and start a slow job to cancel cleanly
+        up = client.post("/api/meetings/upload", data={"text": SAMPLE_TRANSCRIPT_PL})
+        assert up.status_code == 201
+        meeting_id = up.json()["id"]
+
+        gate = asyncio.Event()
+
+        async def _slow_run(
+            meeting_id: str,
+            role_profile_id: str,
+            config: PipelineConfig,
+            on_progress: object = None,
+        ) -> object:
+            await gate.wait()
+            raise AssertionError("should have been cancelled")
+
+        client.app.state.job_manager._orchestrator = type(  # type: ignore[union-attr]
+            "_SlowOrch", (), {"run_meeting_minutes": staticmethod(_slow_run)}
+        )()
+
+        gen = client.post(
+            f"/api/meetings/{meeting_id}/generate",
+            json={"role_profile_id": "preset-pm"},
+        )
+        assert gen.status_code == 200
+        job_id = gen.json()["job_id"]
+
+        cancel_res = client.post(f"/api/jobs/{job_id}/cancel")
+        assert cancel_res.status_code == 200
+        assert cancel_res.json() == {"job_id": job_id, "status": "cancelled"}
+
+        sse = client.get(f"/api/jobs/{job_id}/events")
+        assert sse.status_code == 200
+        events = _parse_sse_events(sse.text)
+        assert events[-1]["status"] == "failed"
+        assert events[-1]["error"] == "Job cancelled"
+
+    # Verify JobManager completed-job eviction cap
+    class _FastOrch:
+        async def run_meeting_minutes(self, **kwargs: object) -> object:
+            return type("_Run", (), {"id": "run-1"})()
+
+    async def _run_eviction_check() -> None:
+        mgr = JobManager(orchestrator=_FastOrch(), max_completed_jobs=3)  # type: ignore[arg-type]
+        job_ids: list[str] = []
+        for idx in range(6):
+            jid = mgr.start_job(
+                meeting_id=f"m-{idx}",
+                role_profile_id="preset-pm",
+                config=PipelineConfig(),
+            )
+            job_ids.append(jid)
+            await asyncio.sleep(0.01)
+        assert len(mgr._jobs) <= 3
+        assert not mgr.has_job(job_ids[0])
+        assert mgr.has_job(job_ids[-1])
+
+    asyncio.run(_run_eviction_check())
+
+
+def test_docx_and_markdown_sanitization_of_control_chars_and_newlines() -> None:
+    doc = _sample_minutes_doc("pl")
+    doc.meeting_title = "Sync\x00 Q3\nInjected Heading\x07"
+    doc.role_name = "PM\x0b\nRole"
+    doc.executive_summary = "Summary with \x00null and \x1funit sep."
+    doc.for_you[0].text = "First line\nSecond line\x08 clean"
+    doc.decisions[0].verification_note = "Note\x0c with\nnewline"
+    doc.action_items[0].owner = "Marek\x00"
+    doc.action_items[0].task = "Task\x01 line1\nline2"
+
+    # DOCX must serialize cleanly without lxml ValueError on control chars
+    raw_docx = export_docx(doc)
+    parsed_docx = Document(io.BytesIO(raw_docx))
+    joined = "\n".join(p.text for p in parsed_docx.paragraphs)
+    assert "\x00" not in joined
+    assert "\x1f" not in joined
+    assert "Summary with null and unit sep." in joined
+
+    # Markdown title and bullet lines must not split across multiple lines or keep control chars
+    md = export_markdown(doc)
+    assert "\x00" not in md
+    assert "\x07" not in md
+    assert md.splitlines()[0] == "# Sync Q3 Injected Heading"
+    assert "- First line Second line clean" in md
+
+
+def test_cli_summarize_handles_llm_error_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transcript_file = tmp_path / "sample.txt"
+    transcript_file.write_text(SAMPLE_TRANSCRIPT_PL, encoding="utf-8")
+
+    class _FailingLLM(MockLLMClient):
+        async def chat_json(self, *args: object, **kwargs: object) -> object:
+            raise LLMError("Simulated Ollama offline")
+
+    monkeypatch.setattr("backend.cli._build_llm", lambda settings, mock: _FailingLLM())
+
+    runner = CliRunner()
+    res = runner.invoke(
+        cli_app,
+        [
+            "summarize",
+            str(transcript_file),
+            "--role",
+            "preset-pm",
+            "--mock",
+            "--db-path",
+            str(tmp_path / "cli_err.db"),
+        ],
+    )
+    assert res.exit_code == 1
+    assert "Error (LLM):" in res.output

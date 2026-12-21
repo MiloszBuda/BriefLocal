@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
 
 from backend.app.asr.provider import ASRProvider, asr_result_to_parsed_transcript
 from backend.app.db.repositories import MeetingRepository
@@ -18,6 +19,13 @@ from backend.app.models.schemas import (
     PipelineConfig,
     ProgressEvent,
 )
+
+DEFAULT_MAX_COMPLETED_JOBS: Final[int] = 100
+DEFAULT_COMPLETED_JOB_TTL_SEC: Final[float] = 3600.0
+DEFAULT_SUBSCRIBER_QUEUE_MAXSIZE: Final[int] = 256
+DEFAULT_SSE_HEARTBEAT_SEC: Final[float] = 15.0
+
+_END_OF_STREAM: Final[object] = object()
 
 
 def _format_mmss(seconds: float) -> str:
@@ -44,16 +52,30 @@ class _JobState:
     job_id: str
     events: list[ProgressEvent] = field(default_factory=list)
     done: bool = False
-    subscribers: set[asyncio.Queue[ProgressEvent | None]] = field(default_factory=set)
+    cancelled: bool = False
+    completed_at: float | None = None
+    subscribers: set[asyncio.Queue[ProgressEvent | object]] = field(default_factory=set)
     task: asyncio.Task[None] | None = None
 
 
 class JobManager:
     """Manages async pipeline jobs and buffers ``ProgressEvent`` history for SSE subscribers."""
 
-    def __init__(self, orchestrator: MinutesRunner) -> None:
+    def __init__(
+        self,
+        orchestrator: MinutesRunner,
+        *,
+        max_completed_jobs: int = DEFAULT_MAX_COMPLETED_JOBS,
+        completed_job_ttl_sec: float = DEFAULT_COMPLETED_JOB_TTL_SEC,
+        subscriber_queue_maxsize: int = DEFAULT_SUBSCRIBER_QUEUE_MAXSIZE,
+        heartbeat_interval_sec: float = DEFAULT_SSE_HEARTBEAT_SEC,
+    ) -> None:
         self._orchestrator = orchestrator
         self._jobs: dict[str, _JobState] = {}
+        self._max_completed_jobs = max(0, max_completed_jobs)
+        self._completed_job_ttl_sec = max(0.0, completed_job_ttl_sec)
+        self._subscriber_queue_maxsize = max(2, subscriber_queue_maxsize)
+        self._heartbeat_interval_sec = max(0.05, heartbeat_interval_sec)
 
     def has_job(self, job_id: str) -> bool:
         return job_id in self._jobs
@@ -62,6 +84,46 @@ class JobManager:
         state = self._jobs[job_id]
         return list(state.events)
 
+    @staticmethod
+    def _enqueue_bounded(
+        queue: asyncio.Queue[ProgressEvent | object],
+        item: ProgressEvent | object,
+    ) -> None:
+        """Push *item* into a bounded queue, dropping the oldest buffered item if full."""
+        try:
+            queue.put_nowait(item)
+            return
+        except asyncio.QueueFull:
+            pass
+        try:
+            queue.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+        try:
+            queue.put_nowait(item)
+        except asyncio.QueueFull:
+            pass
+
+    def _evict_completed_jobs(self) -> None:
+        """Evict expired or excess completed jobs (LRU/TTL) that have no active subscribers."""
+        now = time.monotonic()
+        completed_ids: list[tuple[float, str]] = []
+        for job_id, state in list(self._jobs.items()):
+            if not state.done or state.subscribers:
+                continue
+            finished_at = state.completed_at if state.completed_at is not None else now
+            ttl = self._completed_job_ttl_sec
+            if ttl > 0.0 and (now - finished_at) > ttl:
+                self._jobs.pop(job_id, None)
+                continue
+            completed_ids.append((finished_at, job_id))
+
+        excess = len(completed_ids) - self._max_completed_jobs
+        if excess > 0:
+            completed_ids.sort(key=lambda pair: pair[0])
+            for _, job_id in completed_ids[:excess]:
+                self._jobs.pop(job_id, None)
+
     def _publish(self, state: _JobState, event: ProgressEvent) -> None:
         if state.done:
             return
@@ -69,16 +131,42 @@ class JobManager:
         is_terminal = event.status in ("completed", "failed")
         if is_terminal:
             state.done = True
+            state.completed_at = time.monotonic()
         for queue in list(state.subscribers):
-            queue.put_nowait(event)
+            self._enqueue_bounded(queue, event)
             if is_terminal:
-                queue.put_nowait(None)
+                self._enqueue_bounded(queue, _END_OF_STREAM)
+        if is_terminal:
+            self._evict_completed_jobs()
 
     def _close_subscribers(self, state: _JobState) -> None:
         if not state.done:
             state.done = True
+            state.completed_at = time.monotonic()
         for queue in list(state.subscribers):
-            queue.put_nowait(None)
+            self._enqueue_bounded(queue, _END_OF_STREAM)
+        self._evict_completed_jobs()
+
+    def cancel_job(self, job_id: str) -> bool:
+        """Cancel a known job (idempotent for already-finished jobs). Returns False if unknown."""
+        state = self._jobs.get(job_id)
+        if state is None:
+            return False
+
+        state.cancelled = True
+        if not state.done:
+            self._publish(
+                state,
+                ProgressEvent(
+                    stage="failed",
+                    message="Zadanie zostało anulowane.",
+                    status="failed",
+                    error="Job cancelled",
+                ),
+            )
+        if state.task is not None and not state.task.done():
+            state.task.cancel()
+        return True
 
     def start_job(
         self,
@@ -88,6 +176,7 @@ class JobManager:
         config: PipelineConfig,
     ) -> str:
         """Schedule a pipeline run on the running event loop and return its ``job_id``."""
+        self._evict_completed_jobs()
         job_id = f"job-{uuid.uuid4().hex[:12]}"
         state = _JobState(job_id=job_id)
         self._jobs[job_id] = state
@@ -165,6 +254,7 @@ class JobManager:
         meeting_repo: MeetingRepository,
     ) -> str:
         """Schedule an end-to-end audio ASR -> SQLite -> Minutes pipeline job."""
+        self._evict_completed_jobs()
         job_id = f"job-{uuid.uuid4().hex[:12]}"
         state = _JobState(job_id=job_id)
         self._jobs[job_id] = state
@@ -222,6 +312,9 @@ class JobManager:
                         audio_path.unlink(missing_ok=True)
                     except OSError:
                         pass
+
+                if state.cancelled or state.done:
+                    return
 
                 parsed = asr_result_to_parsed_transcript(asr_result)
                 if not parsed.utterances:
@@ -324,13 +417,25 @@ class JobManager:
         state.task = asyncio.create_task(_runner(), name=f"audio-minutes-{job_id}")
         return job_id
 
-    async def subscribe(self, job_id: str) -> AsyncIterator[ProgressEvent]:
-        """Yield buffered historical events followed by live events until completion/failure."""
+    async def subscribe_with_heartbeats(
+        self,
+        job_id: str,
+        *,
+        heartbeat_interval_sec: float | None = None,
+    ) -> AsyncIterator[ProgressEvent | None]:
+        """Yield buffered/live ``ProgressEvent`` items, plus ``None`` on heartbeat timeout."""
         if job_id not in self._jobs:
             raise KeyError(job_id)
 
         state = self._jobs[job_id]
-        queue: asyncio.Queue[ProgressEvent | None] = asyncio.Queue()
+        queue: asyncio.Queue[ProgressEvent | object] = asyncio.Queue(
+            maxsize=self._subscriber_queue_maxsize
+        )
+        timeout = (
+            self._heartbeat_interval_sec
+            if heartbeat_interval_sec is None
+            else heartbeat_interval_sec
+        )
 
         # Snapshot history and subscribe synchronously before any await so no event is lost.
         history = list(state.events)
@@ -348,14 +453,30 @@ class JobManager:
                 return
 
             while True:
-                item = await queue.get()
-                if item is None:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=timeout)
+                except TimeoutError:
+                    if state.done:
+                        break
+                    yield None
+                    continue
+
+                if item is _END_OF_STREAM:
                     break
+                assert isinstance(item, ProgressEvent)
                 yield item
                 if item.status in ("completed", "failed"):
                     break
         finally:
             state.subscribers.discard(queue)
+            if state.done:
+                self._evict_completed_jobs()
+
+    async def subscribe(self, job_id: str) -> AsyncIterator[ProgressEvent]:
+        """Yield buffered historical events followed by live events until completion/failure."""
+        async for item in self.subscribe_with_heartbeats(job_id):
+            if item is not None:
+                yield item
 
     async def shutdown(self) -> None:
         """Cancel any active background jobs cleanly during app shutdown."""

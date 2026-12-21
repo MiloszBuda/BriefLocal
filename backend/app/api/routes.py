@@ -86,11 +86,22 @@ from .jobs import JobManager
 
 router = APIRouter(prefix="/api", tags=["api"])
 
+MAX_TRANSCRIPT_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB for .txt/.vtt/.srt/.docx/pasted text
+MAX_AUDIO_UPLOAD_BYTES = 1024 * 1024 * 1024  # 1 GB for audio/video recordings
+_UPLOAD_READ_CHUNK_BYTES = 1024 * 1024  # 1 MB streaming chunks
+
 
 class GenerateJobResponse(BaseModel):
     """Response payload for ``POST /api/meetings/{meeting_id}/generate``."""
 
     job_id: str
+
+
+class CancelJobResponse(BaseModel):
+    """Response payload for ``POST /api/jobs/{job_id}/cancel``."""
+
+    job_id: str
+    status: Literal["cancelled"] = "cancelled"
 
 
 def _get_settings(request: Request) -> Settings:
@@ -411,11 +422,35 @@ async def download_asr_model(
                 downloaded=False,
             )
 
+    def _clear_downloading_state() -> None:
+        clear_fn = getattr(asr, "clear_downloading_profile", None)
+        if callable(clear_fn):
+            clear_fn(payload.profile)
+            return
+        if hasattr(asr, "_downloading_profile"):
+            lock = getattr(asr, "_lock", None)
+            if lock is not None:
+                with lock:
+                    if getattr(asr, "_downloading_profile", None) == payload.profile:
+                        asr._downloading_profile = None
+            elif getattr(asr, "_downloading_profile", None) == payload.profile:
+                asr._downloading_profile = None
+
+    async def _run_download() -> None:
+        try:
+            await asyncio.to_thread(asr.download_model, payload.profile)
+        finally:
+            _clear_downloading_state()
+
     tasks: set[asyncio.Task[Any]] = request.app.state.asr_download_tasks
-    task = asyncio.create_task(
-        asyncio.to_thread(asr.download_model, payload.profile),
-        name=f"asr-download-{payload.profile}",
-    )
+    try:
+        task = asyncio.create_task(
+            _run_download(),
+            name=f"asr-download-{payload.profile}",
+        )
+    except Exception:
+        _clear_downloading_state()
+        raise
     tasks.add(task)
     task.add_done_callback(tasks.discard)
 
@@ -532,8 +567,38 @@ async def upload_meeting(
     raw_bytes: bytes = b""
     source_filename: str | None = None
     if file is not None:
-        raw_bytes = await file.read()
         source_filename = file.filename or None
+        buf = bytearray()
+        try:
+            while True:
+                chunk = await file.read(_UPLOAD_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > MAX_TRANSCRIPT_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail=(
+                            f"Transcript file exceeds maximum allowed size "
+                            f"({MAX_TRANSCRIPT_UPLOAD_BYTES // (1024 * 1024)} MB)."
+                        ),
+                    )
+        finally:
+            await file.close()
+        if len(buf) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded transcript file is empty.",
+            )
+        raw_bytes = bytes(buf)
+    elif text is not None and len(text.encode("utf-8")) > MAX_TRANSCRIPT_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=(
+                f"Pasted transcript exceeds maximum allowed size "
+                f"({MAX_TRANSCRIPT_UPLOAD_BYTES // (1024 * 1024)} MB)."
+            ),
+        )
 
     raw_text: str | None = None
     try:
@@ -640,11 +705,23 @@ async def create_meeting_from_audio(
         ) as tmp_file:
             temp_path = Path(tmp_file.name)
             while True:
-                chunk = await file.read(1024 * 1024)
+                chunk = await file.read(_UPLOAD_READ_CHUNK_BYTES)
                 if not chunk:
                     break
-                tmp_file.write(chunk)
                 total_bytes += len(chunk)
+                if total_bytes > MAX_AUDIO_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail=(
+                            f"Audio/video file exceeds maximum allowed size "
+                            f"({MAX_AUDIO_UPLOAD_BYTES // (1024 * 1024)} MB)."
+                        ),
+                    )
+                tmp_file.write(chunk)
+    except HTTPException:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+        raise
     except Exception as exc:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
@@ -670,17 +747,21 @@ async def create_meeting_from_audio(
     )
     config = PipelineConfig.model_validate(gen_request.model_dump(exclude={"role_profile_id"}))
 
-    job_id = _get_job_manager(request).start_audio_job(
-        audio_path=temp_path,
-        source_filename=source_filename,
-        title=resolved_title,
-        adhoc_glossary=parsed_glossary,
-        asr_profile=asr_profile,
-        role_profile_id=gen_request.role_profile_id,
-        config=config,
-        asr_provider=_get_asr(request),
-        meeting_repo=_get_meeting_repo(request),
-    )
+    try:
+        job_id = _get_job_manager(request).start_audio_job(
+            audio_path=temp_path,
+            source_filename=source_filename,
+            title=resolved_title,
+            adhoc_glossary=parsed_glossary,
+            asr_profile=asr_profile,
+            role_profile_id=gen_request.role_profile_id,
+            config=config,
+            asr_provider=_get_asr(request),
+            meeting_repo=_get_meeting_repo(request),
+        )
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
     return GenerateJobResponse(job_id=job_id)
 
 
@@ -775,6 +856,17 @@ async def generate_minutes(
     return GenerateJobResponse(job_id=job_id)
 
 
+@router.post("/jobs/{job_id}/cancel", response_model=CancelJobResponse)
+async def cancel_job(job_id: str, request: Request) -> CancelJobResponse:
+    job_manager = _get_job_manager(request)
+    if not job_manager.cancel_job(job_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Job {job_id!r} not found.",
+        )
+    return CancelJobResponse(job_id=job_id, status="cancelled")
+
+
 @router.get("/jobs/{job_id}/events")
 async def stream_job_events(job_id: str, request: Request) -> StreamingResponse:
     job_manager = _get_job_manager(request)
@@ -785,8 +877,11 @@ async def stream_job_events(job_id: str, request: Request) -> StreamingResponse:
         )
 
     async def event_stream() -> AsyncIterator[str]:
-        async for event in job_manager.subscribe(job_id):
-            yield f"data: {event.model_dump_json()}\n\n"
+        async for event in job_manager.subscribe_with_heartbeats(job_id):
+            if event is None:
+                yield ": ping\n\n"
+            else:
+                yield f"data: {event.model_dump_json()}\n\n"
 
     return StreamingResponse(
         event_stream(),

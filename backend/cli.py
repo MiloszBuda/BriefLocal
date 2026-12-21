@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -11,6 +12,7 @@ import typer
 import uvicorn
 
 from backend.app.asr import (
+    ASRError,
     ASRProvider,
     FasterWhisperProvider,
     MockASRProvider,
@@ -32,6 +34,24 @@ app = typer.Typer(
     help="100% local, offline, role-personalized meeting minutes CLI.",
     no_args_is_help=True,
 )
+
+
+def _configure_stdio_utf8() -> None:
+    """Safely reconfigure stdout/stderr to UTF-8 with errors='replace' on Windows."""
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+@app.callback()
+def _cli_callback() -> None:
+    _configure_stdio_utf8()
 
 
 def _make_settings(
@@ -275,11 +295,15 @@ def summarize(
                 err=True,
             )
 
-        asr_result = asr.transcribe(
-            file,
-            profile=asr_profile,
-            on_progress=_on_asr_progress,
-        )
+        try:
+            asr_result = asr.transcribe(
+                file,
+                profile=asr_profile,
+                on_progress=_on_asr_progress,
+            )
+        except ASRError as exc:
+            typer.echo(f"Error (ASR): {exc}", err=True)
+            raise typer.Exit(code=1) from exc
         parsed = asr_result_to_parsed_transcript(asr_result)
     else:
         raw_bytes = file.read_bytes()
@@ -336,7 +360,14 @@ def summarize(
             return export_docx(doc), run_detail.id
         return export_json(doc, metrics=run_detail.metrics), run_detail.id
 
-    exported, run_id = asyncio.run(_run())
+    try:
+        exported, run_id = asyncio.run(_run())
+    except LLMError as exc:
+        typer.echo(f"Error (LLM): {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except ASRError as exc:
+        typer.echo(f"Error (ASR): {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
